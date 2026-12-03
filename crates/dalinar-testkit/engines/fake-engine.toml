@@ -1,0 +1,225 @@
+# Engine Manifest: the fake Engine. TEST-ONLY: never bundled with Dalinar.
+#
+# A tiny OpenAI-speaking server for tests and the real-Podman smoke tier.
+# HTTP-level tests run it through the fake container runtime; the smoke
+# tier builds the `localhost/dalinar-fake-engine` image from
+# `crates/dalinar-testkit/fake-engine-image/`.
+#
+# It deliberately exercises every part of the manifest schema (both Build
+# sources, every setting type, Speculative Methods with and without a
+# Drafter, Split Modes with constraints, vision, Paired Models from Hugging
+# Face and a direct URL), so later tickets can test against it.
+schema_version = 1
+
+[engine]
+id = "fake-engine"
+name = "Fake Engine"
+description = "Test-only Engine that speaks the OpenAI API and serves canned completions."
+homepage = "https://example.invalid/dalinar-fake-engine"
+support_level = "supported"
+
+[[builds]]
+id = "vulkan"
+name = "Vulkan"
+version = "0.1.0"
+gpu_stack = "vulkan"
+gpu_architectures = ["any"]
+image = { reference = "localhost/dalinar-fake-engine:0.1.0-vulkan" }
+# Which of the container's Devices to use, Primary Device first (10): by
+# index in the environment, and by name in the layer split's arguments.
+env = { FAKE_ENGINE_DEVICES = "{device_indices}" }
+device_name = "fake{index}"
+
+[[builds]]
+id = "rocm"
+name = "ROCm"
+version = "0.1.0"
+gpu_stack = "rocm"
+gpu_architectures = ["gfx1200", "gfx1201"]
+support_level = "beta"
+image = { reference = "localhost/dalinar-fake-engine:0.1.0-rocm" }
+env = { FAKE_ENGINE_DEVICES = "{device_indices}" }
+device_name = "fake{index}"
+
+[launch]
+api = "openai"
+port = 8080
+args = ["--model", "{model}", "--served-model-name", "{name}", "--port", "{port}"]
+env = { FAKE_ENGINE_MODELS = "{models_dir}" }
+
+# What the fake Engine logs when it runs out of VRAM (the llama.cpp Vulkan
+# wording, so dalinar-dev's --crash-after reads like the real thing).
+vram_oom_markers = ["ErrorOutOfDeviceMemory"]
+
+[launch.health]
+path = "/health"
+interval_ms = 50
+startup_timeout_s = 30
+
+[[settings]]
+id = "context_length"
+role = "context_length"
+name = "Context length"
+description = "Tokens of context per request."
+tier = "basic"
+type = "integer"
+min = 256
+max = 131072
+step = 256
+default = 4096
+unit = "tokens"
+args = ["--ctx", "{value}"]
+
+[[settings]]
+id = "parallel"
+name = "Parallel requests"
+description = "Requests served at once; each gets the full context length."
+tier = "advanced"
+type = "integer"
+min = 1
+max = 16
+default = 1
+args = ["--parallel", "{value}"]
+
+[[settings]]
+id = "cache_type"
+name = "Context cache type"
+description = "Element type of the context cache."
+tier = "advanced"
+type = "enum"
+default = "f16"
+options = [
+  { value = "f16", label = "F16", bytes_per_element = 2.0 },
+  { value = "q8_0", label = "Q8_0", bytes_per_element = 1.0625 },
+  # No `bytes_per_element`: estimated like the default (f16).
+  { value = "auto", label = "Auto", description = "Let the Engine choose.", args = [] },
+]
+args = ["--cache-type", "{value}"]
+
+[[settings]]
+id = "temperature"
+name = "Temperature"
+description = "Default sampling temperature."
+tier = "advanced"
+type = "float"
+min = 0.0
+max = 2.0
+step = 0.05
+default = 0.7
+args = ["--temp", "{value}"]
+
+[[settings]]
+id = "fast_mode"
+name = "Fast mode"
+description = "Answer instantly instead of simulating generation speed."
+tier = "basic"
+type = "toggle"
+default = true
+args = ["--fast"]
+args_off = ["--slow"]
+
+# The other Speculative Method fields (`drafter = "built_in" | "engine"`,
+# `env`, `builds`, `model_families`, `[speculative_off]`) and a Paired Model's
+# `built_in_speculative` / `save_as` are exercised by edits of this file in
+# `crates/dalinar/tests/paired_models.rs`, so the exact launch command other
+# tests pin stays as it is.
+[[speculative_methods]]
+id = "mtp"
+kind = "mtp"
+name = "MTP"
+needs_drafter = false
+args = ["--spec", "mtp"]
+
+[[speculative_methods]]
+id = "draft"
+kind = "draft_model"
+name = "Draft Model"
+needs_drafter = true
+args = ["--spec", "draft"]
+drafter_args = ["--draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "ngram"
+kind = "ngram"
+name = "n-gram"
+needs_drafter = false
+support_level = "beta"
+args = ["--spec", "ngram"]
+
+[multi_device]
+supported = true
+
+[[multi_device.split_modes]]
+id = "layer"
+name = "Layer split"
+args = ["--split", "layer", "--devices", "{device_names}", "--proportions", "{proportions}"]
+
+[[multi_device.split_modes]]
+id = "tensor"
+name = "Tensor parallel"
+description = "Needs 2, 4 or 8 identical Devices."
+device_counts = [2, 4, 8]
+identical_devices = true
+builds = ["rocm"]
+args = ["--split", "tensor"]
+
+[designed_offload]
+enabled = false
+
+[vision]
+supported = true
+args = ["--projector", "{vision_projector}"]
+
+[models]
+formats = ["gguf", "safetensors"]
+
+[[paired_models]]
+id = "fake-tiny-q4"
+name = "Fake Tiny Q4_K_M"
+family = "Fake-Tiny"
+format = "gguf"
+support_level = "supported"
+source = { kind = "huggingface", repo = "dalinar-test/Fake-Tiny-GGUF", path = "fake-tiny-Q4_K_M.gguf" }
+drafters = [
+  { id = "fake-tiny-draft", name = "Fake Tiny Draft", speculative_method = "draft", source = { kind = "huggingface", repo = "dalinar-test/Fake-Tiny-GGUF", path = "fake-tiny-draft-Q8_0.gguf" } },
+]
+vision_projectors = [
+  { id = "fake-tiny-mmproj", name = "Fake Tiny projector", source = { kind = "huggingface", repo = "dalinar-test/Fake-Tiny-GGUF", path = "mmproj-F16.gguf" } },
+]
+
+[[paired_models]]
+id = "fake-offsite"
+name = "Fake Off-site"
+family = "Fake-Offsite"
+format = "gguf"
+builds = ["rocm"]
+support_level = "beta"
+source = { kind = "url", url = "https://example.invalid/fake-offsite.gguf", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
+
+[footprint]
+vram_overhead_bytes = 268435456
+ram_overhead_bytes = 134217728
+
+[footprint.context_cache]
+# 64 KiB per token at the default cache type (f16); q8_0 scales it by
+# 1.0625 / 2. Each parallel request gets the full context length.
+scaling = "fixed_per_token"
+bytes_per_token = 65536
+cache_type_settings = ["cache_type"]
+parallel_setting = "parallel"
+
+# 32 MiB plus 8 KiB per token of context.
+[footprint.compute_buffer]
+base_bytes = 33554432
+terms = [{ bytes = 8192, per = ["context_length"] }]
+
+# Live performance, where the monitoring dashboard reads it (18). The
+# fake Engine's in-process server serves these names at /metrics; the
+# service reads this declaration generically and never names "fakeengine"
+# in Rust — exactly how llama.cpp's own manifest works.
+[launch.metrics]
+path = "/metrics"
+format = "prometheus"
+tokens_per_second = "fakeengine:predicted_tokens_seconds"
+encode_tokens_per_second = "fakeengine:prompt_tokens_seconds"
+active_requests = "fakeengine:requests_processing"

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Dalinar
+Comment=Dalinar's tray icon (the service itself runs from boot as dalinar.service)
+Exec=dalinar-shell --tray
+Icon=dalinar
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

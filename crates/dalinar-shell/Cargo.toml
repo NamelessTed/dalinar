@@ -1,0 +1,23 @@
+[package]
+name = "dalinar-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes = { workspace = true }
+dalinar = { workspace = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { workspace = true, features = ["tray-icon", "image-png"] }
+tokio = { workspace = true }
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[dev-dependencies]
+dalinar-testkit = { workspace = true }
+tempfile = { workspace = true }

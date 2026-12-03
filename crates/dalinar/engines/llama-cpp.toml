@@ -1,0 +1,736 @@
+# Engine Manifest: llama.cpp (mainline, ggml-org).
+# Schema: crates/dalinar/src/catalog/manifest.rs; guide: docs/dev/engine-manifests.md.
+# Researched 2026-11-24, re-pinned 2026-11-27 (dalinar-agent-notes/research/llama-cpp.md):
+# - Official server images ghcr.io/ggml-org/llama.cpp:server-{vulkan,rocm}-bNNNN,
+#   rebuilt per upstream image run; not every bNNNN gets an image. On
+#   2026-11-27 the newest tag with an image for both stacks is b12808
+#   (probed read-only on ghcr.io: no server-{vulkan,rocm}-bNNNN tag beyond
+#   b12808; b12679 and b12723/b12767 remain for the earlier image runs).
+# - Entrypoint /app/llama-server; anything after the image is a llama-server flag.
+# - GET /health: 503 while loading, 200 when ready.
+# Digests are the multi-arch index digests of the b12808 tags on ghcr.io
+# (checked 2026-11-27); download_bytes sums the linux/amd64 layers.
+schema_version = 1
+
+[engine]
+id = "llama-cpp"
+name = "llama.cpp"
+description = "General-purpose GGUF inference with an OpenAI-compatible server. Runs on any AMD GPU through Vulkan, or through ROCm on supported architectures."
+homepage = "https://github.com/ggml-org/llama.cpp"
+support_level = "supported"
+
+[[builds]]
+id = "vulkan"
+name = "Vulkan"
+version = "b12808"
+gpu_stack = "vulkan"
+# Mesa RADV: any AMD GPU with a Vulkan driver, including integrated ones.
+gpu_architectures = ["any"]
+image = { reference = "ghcr.io/ggml-org/llama.cpp:server-vulkan-b12808", digest = "sha256:1ba441f2843f86e99ec64a218c427bd2d391393a73b39b9ec2c2e69a0ae9be4e", download_bytes = 309991911 }
+# Inside the container ggml-vulkan numbers the passed GPUs itself, discrete
+# first, whatever order their render nodes came in (checked on the desktop
+# Host: the 9060 XT is Vulkan0 either way), and llama.cpp leaves an
+# integrated GPU out when a discrete one is present unless `--device` names
+# it. So the Split Modes pass `--device` with the chosen Devices by these
+# names, Primary first: `--device Vulkan1,Vulkan0` put the 610M first and
+# used both (b12679, `-lv 4`: "using device Vulkan1 … 0000:6d:00.0").
+device_name = "Vulkan{index}"
+
+[[builds]]
+id = "rocm"
+name = "ROCm"
+version = "b12808"
+gpu_stack = "rocm"
+# ROCM_DOCKER_ARCH of the upstream image (ROCm 7.2.1). Excludes gfx1036 iGPUs.
+gpu_architectures = ["gfx908", "gfx90a", "gfx942", "gfx1030", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151", "gfx1200", "gfx1201"]
+image = { reference = "ghcr.io/ggml-org/llama.cpp:server-rocm-b12808", digest = "sha256:46ef2000a88189107332efbe400d71dee7a872608a5427beff7d202afc4086cc", download_bytes = 7736182938 }
+# HIP numbers the passed GPUs in KFD (PCI) order as ROCm0, ROCm1, …
+# (research/podman.md §2; not yet run on a multi-GPU ROCm Host).
+device_name = "ROCm{index}"
+
+[launch]
+api = "openai"
+port = 8080
+# --fit off keeps memory use predictable for the Footprint Estimate (the
+# auto_fit setting turns it back on). --offline: Models only come from the
+# Model Library, never downloaded by the Engine itself.
+args = [
+  "--model", "{model}",
+  "--alias", "{name}",
+  "--host", "0.0.0.0",
+  "--port", "{port}",
+  "--offline",
+  "--no-webui",
+  "--metrics",
+]
+
+# Log wording that means llama.cpp ran out of VRAM (research/llama-cpp.md;
+# HIP builds print cudaMalloc as hipMalloc): `unable to allocate ROCm0
+# buffer` / `Vulkan0 buffer`, the Vulkan backend's ErrorOutOfDeviceMemory.
+vram_oom_markers = [
+  "ErrorOutOfDeviceMemory",
+  "cudaMalloc failed: out of memory",
+  "hipMalloc failed: out of memory",
+  "failed to allocate compute pp buffers",
+  ["unable to allocate", "buffer"],
+]
+
+[launch.health]
+path = "/health"
+expect_status = 200
+startup_timeout_s = 1800
+
+[[settings]]
+id = "context_length"
+role = "context_length"
+name = "Context length"
+description = "Tokens of context shared by all parallel requests. Larger contexts need more VRAM for the context cache."
+tier = "basic"
+type = "integer"
+min = 512
+max = 1048576
+step = 256
+default = 32768
+unit = "tokens"
+args = ["--ctx-size", "{value}"]
+
+[[settings]]
+id = "parallel"
+name = "Parallel requests"
+description = "How many requests are served at once. They share the context length."
+tier = "basic"
+type = "integer"
+min = 1
+max = 64
+default = 1
+args = ["--parallel", "{value}"]
+
+[[settings]]
+id = "gpu_layers"
+name = "GPU layers"
+description = "How many layers are placed on the GPU. The maximum puts the whole Model in VRAM."
+tier = "advanced"
+type = "integer"
+min = 0
+max = 999
+default = 999
+unit = "layers"
+engine_decides = true
+args = ["--n-gpu-layers", "{value}"]
+# engine_decides: an unconditional --n-gpu-layers blocks auto_fit/--fit
+# entirely — llama.cpp refuses to shrink a value it sees as explicitly
+# user-set ("n_gpu_layers already set by user to 999, abort"), confirmed on
+# real hardware, 2026-12-01 (crates/dalinar/engines/unsloth.toml, same
+# llama.cpp base). Rendering this only when the user actually picks a
+# value lets --fit on do its job for the common case (a big Model, auto_fit
+# on, gpu_layers left alone).
+
+[[settings]]
+id = "flash_attention"
+name = "Flash attention"
+description = "Faster attention with a smaller compute buffer. Needed for a quantized V cache."
+tier = "advanced"
+type = "enum"
+default = "auto"
+options = [
+  { value = "auto", label = "Auto" },
+  { value = "on", label = "On" },
+  { value = "off", label = "Off" },
+]
+args = ["--flash-attn", "{value}"]
+
+[[settings]]
+id = "cpu_moe"
+name = "MoE experts on CPU"
+description = "Keep all MoE expert weights in system RAM instead of VRAM. The GPU caches the hottest experts (MoE cache) and streams the rest from RAM on demand — the researched way to run a MoE Model that does not fit in 16 GB VRAM."
+tier = "advanced"
+type = "toggle"
+default = false
+args = ["--cpu-moe"]
+# --cpu-moe: toggle (tools/server/README.md b12808 CLI table); see
+# research/llama-cpp.md MoE offload: essential on a 16 GB card.
+
+[[settings]]
+id = "n_cpu_moe"
+name = "MoE layers on CPU"
+description = "Keep the MoE expert weights of the first N layers in system RAM instead of VRAM, the rest on the GPUs."
+tier = "advanced"
+type = "integer"
+default = 0
+min = 0
+max = 999
+args = ["--n-cpu-moe", "{value}"]
+# --n-cpu-moe N (tools/server/README.md b12808); research/llama-cpp.md MoE offload.
+
+[[settings]]
+id = "n_cpu_ffn"
+name = "Dense layers on CPU"
+description = "Keep the FFN weights of the first N layers in system RAM instead of VRAM (dense Models only — no effect on MoE Models)."
+tier = "advanced"
+type = "integer"
+default = 0
+min = 0
+max = 999
+args = ["--n-cpu-ffn", "{value}"]
+# --n-cpu-ffn N: dense models only (tools/server/README.md b12808).
+
+[[settings]]
+id = "moe_cache_mib"
+name = "MoE cache size"
+description = "VRAM reserved to cache the MoE experts the GPU keeps hot. 0 = the cache is split over the GPUs like the rest of the weights; 2048 MiB is the researched starting point for a 16 GB card, raising it (up to 8192) reduces expert re-streaming."
+tier = "advanced"
+type = "integer"
+default = 2048
+min = 0
+max = 8192
+unit = "MiB"
+args = ["--moe-cache-mib", "{value}"]
+# Band 2048–8192: docs/moe-cache.md @ b12808 + scripts/moe-cache-tune.py
+# (upstream default 0 = split like layers; tools/server/README.md).
+
+[[settings]]
+id = "moe_cache_cpu_share"
+name = "MoE cache CPU share"
+description = "Fraction of the MoE cache served from CPU RAM by the pinned host experts (the rest from VRAM). The best share depends on the Machine, the Model and the cache size — the upstream tune script sweeps 0 / 0.5 / 0.95 and keeps the lowest within 5% of the best; 0.5 is the researched starting point because the host experts are not memory-pinned under the default mmap load."
+tier = "advanced"
+type = "float"
+default = 0.5
+min = 0.0
+max = 1.0
+step = 0.05
+args = ["--moe-cache-cpu-share", "{value}"]
+# Upstream default 0.00; tuning guidance: docs/moe-cache.md and
+# scripts/moe-cache-tune.py @ b12808.
+
+[[settings]]
+id = "threads"
+name = "CPU threads"
+description = "CPU threads for token generation. The Engine's own default is all cores, so nothing is sent unless you pick a number."
+tier = "advanced"
+type = "integer"
+default = 16
+min = 1
+max = 128
+unit = "threads"
+args = ["--threads", "{value}"]
+engine_decides = true
+# --threads default -1 = auto = all cores (tools/server/README.md b12808);
+# the desktop Host has 16.
+
+[[settings]]
+id = "threads_batch"
+name = "Batch threads"
+description = "CPU threads for the batch (prompt) phase. The Engine's own default is to use the same count as generation, so nothing is sent unless you pick a number."
+tier = "advanced"
+type = "integer"
+default = 16
+min = 1
+max = 128
+unit = "threads"
+args = ["--threads-batch", "{value}"]
+engine_decides = true
+# --threads-batch default = threads (tools/server/README.md b12808).
+
+[[settings]]
+id = "prio"
+name = "CPU priority"
+description = "OS process priority for the inference threads: low, normal, medium, high or realtime."
+tier = "advanced"
+type = "integer"
+default = 0
+min = -1
+max = 3
+step = 1
+args = ["--prio", "{value}"]
+# --prio: -1 low, 0 normal, 1 medium, 2 high, 3 realtime (tools/server/README.md b12808).
+
+[[settings]]
+id = "load_mode"
+name = "Load mode"
+description = "How the Model file is read: map pages in and read them lazily (mmap), keep everything in RAM without swapping (mlock), read directly (direct I/O), or load into RAM without mapping (none)."
+tier = "advanced"
+type = "enum"
+default = "auto"
+args = ["--load-mode", "{value}"]
+options = [
+    { value = "auto", label = "Auto" },
+    { value = "none", label = "None" },
+    { value = "mmap", label = "Map" },
+    { value = "mlock", label = "Lock" },
+    { value = "mmap+mlock", label = "Map and lock" },
+    { value = "dio", label = "Direct I/O" },
+]
+# --load-mode auto/none/mmap/mlock/mmap+mlock/dio, default auto
+# (tools/server/README.md b12808 CLI table).
+
+[[settings]]
+id = "lazy_mode"
+name = "Lazy loading"
+description = "Read very large tensors (like per-layer embeddings) from the disk on demand instead of reading them all at startup. On requires a mapped load (Auto or Map); Auto turns it on for tensors larger than 4 GiB, which is the Engine's own default."
+tier = "advanced"
+type = "enum"
+default = "auto"
+args = ["--lazy-mode", "{value}"]
+options = [
+    { value = "on", label = "On" },
+    { value = "auto", label = "Auto" },
+    { value = "off", label = "Off" },
+]
+# --lazy-mode auto: on only for tensors > 4 GiB, requires mmap
+# (tools/server/README.md b12808).
+
+[[settings]]
+id = "spec_draft_n_max"
+name = "Speculative draft length"
+description = "How many tokens speculative decoding drafts at a time before verification. The Engine default is 3; DFlash-style drafts want 15 and the Engine clamps to the Drafter's trained block size anyway."
+tier = "advanced"
+type = "integer"
+default = 3
+min = 1
+max = 64
+unit = "tokens"
+args = ["--spec-draft-n-max", "{value}"]
+# --spec-draft-n-max default 3 (tools/server/README.md b12808);
+# --spec-type dflash --spec-draft-n-max 15 in docs/speculative.md.
+
+[[settings]]
+id = "temperature"
+name = "Temperature"
+description = "Sampling temperature: lower is more deterministic, higher more varied. The Engine's own default applies unless you pick a value; per-Model recommendations come from the Model's guide."
+tier = "advanced"
+type = "float"
+default = 0.8
+min = 0.0
+max = 5.0
+step = 0.05
+args = ["--temperature", "{value}"]
+engine_decides = true
+# Upstream default 0.80 (tools/server/README.md b12808 CLI table).
+
+[[settings]]
+id = "top_p"
+name = "Nucleus sampling"
+description = "Keep only the smallest set of tokens whose probabilities sum to this value. 1.0 disables the cut. The Engine's own default applies unless you pick a value."
+tier = "advanced"
+type = "float"
+default = 0.95
+min = 0.0
+max = 1.0
+step = 0.01
+args = ["--top-p", "{value}"]
+engine_decides = true
+# Upstream default 0.95, 1.0 = disabled (tools/server/README.md b12808).
+
+[[settings]]
+id = "top_k"
+name = "Top-K sampling"
+description = "Keep only the K most likely next tokens. 0 disables the cut. The Engine's own default applies unless you pick a value."
+tier = "advanced"
+type = "integer"
+default = 40
+min = 0
+max = 4096
+unit = "tokens"
+args = ["--top-k", "{value}"]
+engine_decides = true
+# Upstream default 40, 0 = disabled (tools/server/README.md b12808).
+
+[[settings]]
+id = "min_p"
+name = "Minimum P"
+description = "Drop tokens whose probability is less than this fraction of the most likely token. 0.0 disables the cut. The Engine's own default applies unless you pick a value."
+tier = "advanced"
+type = "float"
+default = 0.05
+min = 0.0
+max = 1.0
+step = 0.01
+args = ["--min-p", "{value}"]
+engine_decides = true
+# Upstream default 0.05, 0.0 = disabled (tools/server/README.md b12808).
+
+[[settings]]
+id = "repeat_penalty"
+name = "Repeat penalty"
+description = "Penalty for repeating the same text: 1.0 is no penalty, higher is stricter. The Engine's own default applies unless you pick a value."
+tier = "advanced"
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+step = 0.01
+args = ["--repeat-penalty", "{value}"]
+engine_decides = true
+# Upstream default 1.00 = disabled (tools/server/README.md b12808).
+
+[[settings]]
+id = "presence_penalty"
+name = "Presence penalty"
+description = "Penalty for mentioning a token at all again: negative encourages repeats, positive discourages them. The Engine's own default applies unless you pick a value."
+tier = "advanced"
+type = "float"
+default = 0.0
+min = -2.0
+max = 2.0
+step = 0.05
+args = ["--presence-penalty", "{value}"]
+engine_decides = true
+# Upstream default 0.00 (tools/server/README.md b12808).
+
+[[settings]]
+id = "frequency_penalty"
+name = "Frequency penalty"
+description = "Penalty that grows with how often a token already appeared: negative encourages repeats, positive discourages them. The Engine's own default applies unless you pick a value."
+tier = "advanced"
+type = "float"
+default = 0.0
+min = -2.0
+max = 2.0
+step = 0.05
+args = ["--frequency-penalty", "{value}"]
+engine_decides = true
+# Upstream default 0.00 (tools/server/README.md b12808).
+
+[[settings]]
+id = "cache_type_k"
+name = "Context cache type (K)"
+description = "Element type of the K half of the context cache. Quantized types use less VRAM at a small quality cost."
+tier = "advanced"
+type = "enum"
+default = "f16"
+options = [
+  { value = "f32", label = "F32", bytes_per_element = 4.0 },
+  { value = "f16", label = "F16", bytes_per_element = 2.0 },
+  { value = "bf16", label = "BF16", bytes_per_element = 2.0 },
+  { value = "f8_e4m3", label = "F8 E4M3", bytes_per_element = 1.0 },
+  { value = "q8_0", label = "Q8_0", bytes_per_element = 1.0625 },
+  { value = "q5_1", label = "Q5_1", bytes_per_element = 0.75 },
+  { value = "q5_0", label = "Q5_0", bytes_per_element = 0.6875 },
+  { value = "q4_1", label = "Q4_1", bytes_per_element = 0.625 },
+  { value = "q4_0", label = "Q4_0", bytes_per_element = 0.5625 },
+  { value = "iq4_nl", label = "IQ4_NL", bytes_per_element = 0.5625 },
+]
+args = ["--cache-type-k", "{value}"]
+
+[[settings]]
+id = "cache_type_v"
+name = "Context cache type (V)"
+description = "Element type of the V half of the context cache. Quantized V needs flash attention."
+tier = "advanced"
+type = "enum"
+default = "f16"
+options = [
+  { value = "f32", label = "F32", bytes_per_element = 4.0 },
+  { value = "f16", label = "F16", bytes_per_element = 2.0 },
+  { value = "bf16", label = "BF16", bytes_per_element = 2.0 },
+  { value = "f8_e4m3", label = "F8 E4M3", bytes_per_element = 1.0 },
+  { value = "q8_0", label = "Q8_0", bytes_per_element = 1.0625 },
+  { value = "q5_1", label = "Q5_1", bytes_per_element = 0.75 },
+  { value = "q5_0", label = "Q5_0", bytes_per_element = 0.6875 },
+  { value = "q4_1", label = "Q4_1", bytes_per_element = 0.625 },
+  { value = "q4_0", label = "Q4_0", bytes_per_element = 0.5625 },
+  { value = "iq4_nl", label = "IQ4_NL", bytes_per_element = 0.5625 },
+]
+args = ["--cache-type-v", "{value}"]
+
+[[settings]]
+id = "batch_size"
+name = "Batch size"
+description = "Logical batch size for prompt processing."
+tier = "advanced"
+type = "integer"
+min = 32
+max = 16384
+default = 2048
+unit = "tokens"
+args = ["--batch-size", "{value}"]
+
+[[settings]]
+id = "ubatch_size"
+name = "Micro-batch size"
+description = "Physical batch size. Larger values speed up prompt processing but grow the compute buffer."
+tier = "advanced"
+type = "integer"
+min = 32
+max = 8192
+default = 512
+unit = "tokens"
+args = ["--ubatch-size", "{value}"]
+
+[[settings]]
+id = "cache_ram"
+name = "Host prompt cache"
+description = "System RAM used to cache prompts between requests. 0 turns it off."
+tier = "advanced"
+type = "integer"
+min = 0
+max = 1048576
+default = 8192
+unit = "MiB"
+args = ["--cache-ram", "{value}"]
+
+[[settings]]
+id = "auto_fit"
+name = "Auto-fit to memory"
+description = "Let llama.cpp shrink unset values (context, GPU layers) so the Model fits. Makes memory use harder to predict."
+tier = "advanced"
+type = "toggle"
+default = false
+args = ["--fit", "on"]
+args_off = ["--fit", "off"]
+
+# Rejected combinations the Engine itself refuses to start with, encoded as
+# setting conflicts (EC-07). The tensor-split preconditions are encodable
+# since EC-08 gave a conflict side the `kind = "split_mode"` shape — see
+# the block below the two pairs here.
+[[conflicts]]
+a = { id = "flash_attention", values = ["off"] }
+b = { id = "cache_type_v", values = ["q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"] }
+reason = "A quantized V cache (Q8_0 and below) needs flash attention: llama.cpp refuses to start with a quantized --cache-type-v and --flash-attn off."
+
+[[conflicts]]
+a = { id = "lazy_mode", values = ["on"] }
+b = { id = "load_mode", values = ["none", "mlock", "dio"] }
+reason = "--lazy-mode on requires a mapped load: --load-mode auto or mmap, not none, lock or direct I/O."
+
+# Tensor-split preconditions (EC-08): llama.cpp refuses to start
+# `--split-mode tensor` with flash attention off, with a quantized context
+# cache (only f32, f16 and bf16 are implemented for it), with Auto-fit on,
+# and for 22 architectures it has not implemented tensor split for
+# (docs/multi-gpu.md @ b12808, section 4 "Tensor parallelism":
+# https://github.com/ggml-org/llama.cpp/blob/b12808/docs/multi-gpu.md).
+# The architecture side names the Engine's own `general.architecture`
+# strings from src/llama-arch.cpp @ b12808
+# (https://github.com/ggml-org/llama.cpp/blob/b12808/src/llama-arch.cpp):
+# the Engine refuses per architecture, not per MoE/hybrid class, so the
+# list is explicit and nothing is invented.
+[[conflicts]]
+a = { id = "tensor", kind = "split_mode", values = [] }
+b = { id = "flash_attention", values = ["off"] }
+reason = "A tensor split needs flash attention: llama.cpp refuses --split-mode tensor with --flash-attn off."
+
+[[conflicts]]
+a = { id = "tensor", kind = "split_mode", values = [] }
+b = { id = "cache_type_k", values = ["f8_e4m3", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"] }
+reason = "A tensor split needs a non-quantized K cache: only f32, f16 and bf16 are implemented for --cache-type-k with --split-mode tensor."
+
+[[conflicts]]
+a = { id = "tensor", kind = "split_mode", values = [] }
+b = { id = "cache_type_v", values = ["f8_e4m3", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"] }
+reason = "A tensor split needs a non-quantized V cache: only f32, f16 and bf16 are implemented for --cache-type-v with --split-mode tensor."
+
+[[conflicts]]
+a = { id = "tensor", kind = "split_mode", values = [] }
+b = { id = "auto_fit", values = ["true"] }
+reason = "Auto-fit is not supported with a tensor split: llama.cpp refuses --fit on with --split-mode tensor — set the sizes manually instead."
+
+[[conflicts]]
+a = { id = "tensor", kind = "split_mode", values = [] }
+b = { kind = "model", attr = "architecture", values = ["grok", "mpt", "olmoe", "deepseek2", "glm-dsa", "nemotron_h", "nemotron_h_moe", "granitehybrid", "lfm2moe", "minimax-m2", "mistral4", "kimi-linear", "jamba", "falcon-h1", "mamba", "mamba2", "plamo2", "minicpm3", "gemma3n", "olmo2", "bitnet", "t5"] }
+reason = "llama.cpp has not implemented a tensor split for this architecture (LLAMA_SPLIT_MODE_TENSOR not implemented for architecture): choose a layer or row split."
+
+# Speculative Methods on b12808 (docs/speculative.md; --spec-type table in
+# tools/server/README.md). DFlash acceptance is reportedly low while it's
+# being refactored (v1.1.0 split it into the two methods below), DSpark only
+# supports Qwen3-backbone drafts so far, and the LiliCorr scorer is new:
+# all four beta.
+[[speculative_methods]]
+id = "draft-mtp"
+kind = "mtp"
+name = "MTP"
+description = "Multi-token prediction heads inside the Model."
+needs_drafter = false
+args = ["--spec-type", "draft-mtp"]
+
+[[speculative_methods]]
+id = "draft-simple"
+kind = "draft_model"
+name = "Draft Model"
+description = "A small Model of the same family proposes tokens."
+needs_drafter = true
+args = ["--spec-type", "draft-simple"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "draft-eagle3"
+kind = "eagle3"
+name = "EAGLE-3"
+needs_drafter = true
+args = ["--spec-type", "draft-eagle3"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "draft-dflash"
+kind = "dflash"
+name = "DFlash"
+needs_drafter = true
+support_level = "beta"
+args = ["--spec-type", "draft-dflash"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "draft-dflash2"
+kind = "dflash"
+name = "DFlash2"
+description = "The second DFlash draft method (v1.1.0 split DFlash into two); needs a Drafter with a candidate selector."
+needs_drafter = true
+support_level = "beta"
+args = ["--spec-type", "draft-dflash2"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "draft-dspark"
+kind = "dspark"
+name = "DSpark"
+needs_drafter = true
+support_level = "beta"
+args = ["--spec-type", "draft-dspark"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "draft-lilicorr"
+kind = "draft_model"
+name = "LiliCorr"
+description = "A draft Model scored by a LiliCorr verifier proposes tokens."
+needs_drafter = true
+support_level = "beta"
+args = ["--spec-type", "draft-lilicorr"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "ngram-mod"
+kind = "ngram"
+name = "n-gram"
+description = "Reuses repeated text from the context; no Drafter needed."
+needs_drafter = false
+args = ["--spec-type", "ngram-mod"]
+
+[[speculative_methods]]
+id = "ngram-simple"
+kind = "ngram"
+name = "n-gram (simple)"
+description = "Looks up repeated N-grams from the context; no Drafter needed."
+needs_drafter = false
+args = ["--spec-type", "ngram-simple"]
+
+[[speculative_methods]]
+id = "ngram-map-k"
+kind = "ngram"
+name = "n-gram (map-k)"
+description = "N-gram lookup keyed on the context keys; no Drafter needed."
+needs_drafter = false
+args = ["--spec-type", "ngram-map-k"]
+
+[[speculative_methods]]
+id = "ngram-map-k4v"
+kind = "ngram"
+name = "n-gram (map-k4v)"
+description = "N-gram lookup keyed on 4 context keys per value; no Drafter needed."
+needs_drafter = false
+args = ["--spec-type", "ngram-map-k4v"]
+
+[[speculative_methods]]
+id = "ngram-cache"
+kind = "ngram"
+name = "n-gram (cache)"
+description = "N-gram lookup from a reusable cache of earlier context; no Drafter needed."
+needs_drafter = false
+args = ["--spec-type", "ngram-cache"]
+
+[multi_device]
+supported = true
+
+[[multi_device.split_modes]]
+id = "layer"
+name = "Layer split"
+description = "Whole layers are placed on each Device in proportion."
+# `--device` lists the chosen Devices Primary first (the Build's
+# `device_name`); llama.cpp then uses them in that order, so the Primary
+# Device gets the first layers and `--tensor-split`'s first share.
+args = ["--device", "{device_names}", "--split-mode", "layer", "--tensor-split", "{proportions}"]
+
+[[multi_device.split_modes]]
+id = "row"
+name = "Row split"
+description = "Each layer's rows are split across Devices; the Primary Device keeps the context cache. Upstream deprecates row splits (it only splits dense weights — expert and hybrid tensors are not split): choose tensor split where it is offered, or layer split otherwise."
+builds = ["rocm"]
+args = ["--device", "{device_names}", "--split-mode", "row", "--tensor-split", "{proportions}"]
+context_cache = "primary"
+
+[[multi_device.split_modes]]
+id = "tensor"
+name = "Tensor split"
+description = "Weights and context cache are split across Devices, not only the weights. Experimental upstream (best on multi-GPU CUDA, no guarantees elsewhere); needs flash attention on, an unquantized context cache (F16 or wider), a dense architecture, and Auto-fit off."
+support_level = "beta"
+args = ["--device", "{device_names}", "--split-mode", "tensor", "--tensor-split", "{proportions}"]
+
+[designed_offload]
+enabled = false
+
+[vision]
+supported = true
+args = ["--mmproj", "{vision_projector}"]
+
+[models]
+formats = ["gguf"]
+
+[footprint]
+# Researched from research/llama-cpp.md §4 (llama-kv-cache.cpp, ggml-common.h);
+# calibrate against the startup log (`llama_kv_cache: size = …`,
+# `… compute buffer size = … MiB`) when real runs are measured.
+# VRAM: backend/driver context and output buffers per Device; the compute
+# buffer is modelled below. RAM: runtime plus host compute buffer, and the
+# host prompt cache (`--cache-ram`, MiB).
+vram_overhead_bytes = 268435456
+ram_overhead_bytes = 536870912
+ram_settings = [{ setting = "cache_ram", bytes_per_unit = 1048576 }]
+# `-ngl`: layers past this stay in system RAM with their context cache. The
+# setting's 999 maximum is "all": anything at or above the Model's
+# `<arch>.block_count` puts every layer on the GPU (the output layer needs
+# one more, see `output_tensors`).
+gpu_layers_setting = "gpu_layers"
+# llama.cpp keeps the input embeddings in system RAM whatever `-ngl` says
+# ("very little benefit to offloading the input layer"), and `-ngl` counts
+# the output layer as one more layer: it is offloaded only when `-ngl` is
+# above the layer count (llama-model.cpp, SPEC-A-8). Tied embeddings (no
+# `output.weight`, the output reuses `token_embd`) are not modelled.
+host_tensors = ["token_embd.weight"]
+output_tensors = ["output.weight"]
+
+[footprint.context_cache]
+# KV per token = Σ layers (head_count_kv × key_length × bpe(K) +
+# head_count_kv × value_length × bpe(V)), from the Model's GGUF header; the
+# bytes per element are on the cache type options above (32-element blocks
+# plus fp16 scales). The context length is the total for all parallel
+# requests, so the cache doesn't scale with `parallel`. SWA layers are
+# counted at the full context (an overestimate for Gemma-style Models).
+scaling = "model_kv"
+cache_type_settings = ["cache_type_k", "cache_type_v"]
+
+# The compute buffer grows with the micro-batch (`-ub`) and, without flash
+# attention, with the context: 128 MiB of graph scratch, f32 logits for a
+# whole micro-batch, and f32 attention scores for one layer when flash
+# attention is off ("auto" turns it on for Vulkan and ROCm on RDNA).
+[footprint.compute_buffer]
+base_bytes = 134217728
+terms = [
+  { bytes = 4, per = ["ubatch_size", "model.vocab_size"] },
+  { bytes = 4, per = ["ubatch_size", "context_length", "model.head_count"], when = { setting = "flash_attention", values = ["off"] } },
+]
+
+# Live performance for the monitoring dashboard (18). llama-server serves
+# Prometheus gauges when launched with `--metrics` (already in args above).
+# Names verified against llama.cpp's own server metrics (research/llama-cpp.md
+# §3 "Health and metrics": prompt_tokens_seconds, predicted_tokens_seconds,
+# requests_processing, requests_deferred). The dashboard reads the names
+# from here; the Rust code never mentions llama.cpp.
+[launch.metrics]
+path = "/metrics"
+format = "prometheus"
+tokens_per_second = "llamacpp:predicted_tokens_seconds"
+encode_tokens_per_second = "llamacpp:prompt_tokens_seconds"
+active_requests = "llamacpp:requests_processing"
+
+[upstream_check]
+kind = "github_tag"
+reference = "ggml-org/llama.cpp"

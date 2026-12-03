@@ -1,0 +1,115 @@
+/* Engines: the Engine Catalog cards. */
+.intro { margin: -6px 0 14px; }
+.engine-grid { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); align-items: start; }
+.engine-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.engine-title { min-width: 0; }
+.engine-name { margin: 0; font-size: 15px; }
+.engine-meta { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+.engine-desc { margin: 0 0 10px; color: var(--parchment-muted); font-size: 13px; }
+
+.builds { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-bottom: 10px; }
+.builds th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--parchment-muted);
+  border-bottom: var(--border-divider);
+  padding: 4px 6px 4px 0;
+}
+.builds td { padding: 5px 6px 5px 0; border-bottom: var(--border-divider); vertical-align: top; }
+.builds tr:last-child td { border-bottom: 0; }
+.builds .archs { color: var(--parchment-muted); max-width: 160px; }
+.builds .install-cell { min-width: 150px; }
+.install-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.install-progress { display: grid; gap: 3px; }
+.install-progress .bar { height: 8px; }
+.builds tr.install-error td { padding-top: 0; font-size: 12px; }
+.builds tr:has(+ tr.install-error) td { border-bottom: 0; }
+.engine-notice { margin-bottom: 12px; }
+
+.engine-features {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0 0 10px;
+  font-size: 12.5px;
+}
+.engine-features dt { color: var(--parchment-muted); }
+.engine-features dd { margin: 0; }
+.engine-link { font-size: 12.5px; }
+
+/* The upstream-version check (engine-catalog-freshness): a single muted
+   line under the description, never a button. */
+.upstream-check { display: flex; align-items: baseline; gap: 12px; margin: 0 0 8px; font-size: 12.5px; }
+.upstream-check .status.warn { flex: none; }
+.upstream-check a.upstream-link { font-size: 12.5px; }
+
+/* Unavailable: greyed out, but the reason stays fully readable. */
+.engine-card.unavailable .engine-head .medallion,
+.engine-card.unavailable .engine-name,
+.engine-card.unavailable .engine-desc { opacity: .6; }
+.engine-card.unavailable .medallion { border-color: var(--gold-700); }
+.engine-problems {
+  border: 1px solid var(--crimson);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 12.5px;
+}
+.engine-problems p { margin: 0 0 4px; }
+.engine-problems ul { margin: 0; padding-left: 18px; }
+.engine-problems code { color: var(--parchment); }
+
+/* Success notice (e.g. space freed by an uninstall); .banner is the error style. */
+.engine-notice.ok { border-color: var(--storm-500); }
+.engine-notice.ok::before { content: "\2714  "; color: var(--storm-300); }
+
+/* Update and rollback (15): the indicator names the pinned version and takes
+   its own line in the Build row; the one-click buttons sit under it. */
+.install-actions .status.warn { flex-basis: 100%; }
+.install-actions [data-action="update"],
+.install-actions [data-action="rollback"] { white-space: nowrap; }
+
+/* Compatibility (08): options the service can't pair are greyed out with
+   the reason, never hidden. */
+.compat-box { margin-top: 12px; }
+.compat-title { font-size: 13px; margin: 0 0 6px; }
+.compat-list { list-style: none; margin: 0; padding: 0; }
+.compat-option { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; }
+.compat-name { font-weight: 600; }
+.compat-reason { color: var(--parchment-muted); font-size: 12px; }
+.compat-incompatible { opacity: .6; }
+.compat-builds { list-style: none; margin: 2px 0 0; padding: 0 0 0 14px; font-size: 12px; }
+.compat-downloads { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.compat-downloads .btn { font-size: 12px; padding: 2px 8px; }
+.engine-new-profile { margin: 4px 0 10px; }
+
+/* ui-polish-11: collapsed Models section, grouped Family -> exact file. */
+.compat-box[data-collapsed="true"] .compat-body { display: none; }
+.compat-toggle {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+}
+.compat-toggle:focus-visible { outline: 2px solid var(--storm-500); outline-offset: 2px; border-radius: var(--radius-sm); }
+.compat-toggle .compat-title { font-size: 13px; margin: 0; color: var(--parchment); }
+.compat-toggle .compat-caret { color: var(--parchment-muted); transition: transform .12s ease; }
+.compat-toggle[aria-expanded="true"] .compat-caret { transform: rotate(90deg); }
+.compat-families { display: flex; flex-direction: column; gap: 10px; }
+.compat-family { display: flex; flex-direction: column; gap: 2px; }
+.compat-family-head { font-size: 12px; font-weight: 600; color: var(--parchment-muted); margin: 0; text-transform: uppercase; letter-spacing: .04em; }
+
+/* Model Search Entries (engine-catalog-freshness 03): a link to a
+   pre-filled Discover search, visually distinct from a pinned-download
+   button (which comes from the Paired Models list, not this section). */
+.model-searches { margin-top: 8px; }
+.model-searches-title { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--parchment-muted); margin: 0 0 6px; }
+.model-searches-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.model-search-entry { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.model-search-link { border-color: var(--storm-500); color: var(--storm-300); }

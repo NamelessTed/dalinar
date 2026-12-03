@@ -1,0 +1,29 @@
+/* First-run wizard (22): #/setup. */
+.setup-page { display: flex; flex-direction: column; gap: 14px; max-width: 860px; }
+.setup-page p { margin: 0; }
+.setup-note { color: var(--parchment-muted); font-size: 12.5px; }
+.setup-ok { color: var(--storm-300); font-size: 12.5px; }
+.setup-optional { color: var(--parchment-muted); font-size: 12px; }
+.setup-steps { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; margin: 0; padding: 0; color: var(--parchment-muted); font-size: 13px; }
+.setup-steps li .num { display: inline-block; min-width: 20px; height: 20px; line-height: 18px; text-align: center; border: var(--border-divider); border-radius: 50%; font-size: 11px; }
+.setup-steps li.done .num { border-color: var(--storm-500); color: var(--storm-300); }
+.setup-steps li.current { color: var(--parchment); }
+.setup-steps li.current .num { border: var(--border-strong); color: var(--gold-300); }
+.setup-body { display: flex; flex-direction: column; gap: 12px; }
+.setup-body h2, .setup-body h3 { margin: 0; }
+.setup-rocm { border-left: 2px solid var(--storm-500); padding-left: 10px; font-size: 13px; }
+.setup-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.setup-checks li { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: start; padding-bottom: 10px; border-bottom: var(--border-divider); }
+.setup-checks li:last-child { border-bottom: 0; }
+.setup-check-msg { color: var(--parchment-muted); font-size: 12.5px; margin-top: 2px; }
+.setup-fixes { display: flex; flex-direction: column; gap: 8px; }
+.setup-fixes ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.setup-fixes .badge { margin-left: 8px; }
+.setup-fixes > .btn { align-self: flex-start; }
+.setup-command code { font-family: var(--font-mono); font-size: 12px; color: var(--parchment-muted); white-space: pre-wrap; }
+.setup-network-form { display: flex; flex-direction: column; gap: 8px; max-width: 420px; }
+.setup-network-form .btn { align-self: flex-start; }
+#setup-network-show { align-self: flex-start; }
+.setup-summary { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.setup-nav { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.setup-spacer { flex: 1; }

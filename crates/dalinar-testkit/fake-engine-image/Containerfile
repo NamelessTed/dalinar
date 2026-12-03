@@ -1,0 +1,12 @@
+# The fake Engine image for the real-Podman smoke tier (TEST FIXTURE, not an
+# Engine; never shipped). A tiny OpenAI-speaking server that also reports
+# what the container can see (/dalinar/inspect), so smoke tests can check
+# Device passthrough and the read-only Model Library mount for real.
+#
+#   podman build -t localhost/dalinar-fake-engine:0.1.0-vulkan crates/dalinar-testkit/fake-engine-image
+#
+# `cargo test -p dalinar --test instance_smoke -- --ignored` builds it.
+FROM docker.io/library/python:3.13-alpine
+COPY fake_engine.py /app/fake_engine.py
+EXPOSE 8080
+ENTRYPOINT ["python3", "-u", "/app/fake_engine.py"]

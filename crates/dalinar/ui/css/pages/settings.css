@@ -1,0 +1,7 @@
+/* Settings: one card per section (js/settings/<section>.js). */
+.settings-section { max-width: 760px; display: flex; flex-direction: column; gap: 10px; }
+.settings-section h2 { margin: 0; }
+.settings-section p { margin: 0; }
+.settings-note { color: var(--parchment-muted); font-size: 12.5px; }
+.settings-ok { color: var(--storm-300); font-size: 12.5px; }
+#self-update-output { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow-y: auto; }

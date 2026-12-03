@@ -1,0 +1,35 @@
+# Dalinar as a systemd *user* service (ADR-0008).
+#
+# Enable it once, as the user who owns Dalinar's Models and Instances:
+#     loginctl enable-linger                 # user manager starts at boot, no login needed
+#     systemctl --user enable --now dalinar.service
+# With lingering, user@UID.service starts at boot and starts this unit, so
+# autostart Launch Profiles are serving before anyone logs in, with no
+# monitor attached. Rootless Podman then has what it needs: /run/user/UID,
+# the user's D-Bus bus and a delegated cgroup subtree.
+
+[Unit]
+Description=Dalinar: local AI models, Engines and one OpenAI-compatible Gateway
+Documentation=file:///usr/share/doc/dalinar/README.md
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/dalinar
+Environment=DALINAR_LOG=info
+
+# Stop = SIGTERM to dalinar only. It stops every Instance through its own
+# `podman system service` child, so that child must not get SIGTERM at the
+# same moment (KillMode=control-group would send it to the whole cgroup).
+# Engine containers run in their own libpod scopes, not in this cgroup, so
+# only dalinar can stop them. Each gets a 10 s SIGTERM grace, in parallel.
+KillMode=mixed
+TimeoutStopSec=60
+
+Restart=on-failure
+RestartSec=5s
+
+# No NoNewPrivileges / ProtectSystem / PrivateUsers here: rootless Podman
+# needs the setuid newuidmap/newgidmap helpers and its own user namespaces.
+
+[Install]
+WantedBy=default.target

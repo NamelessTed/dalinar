@@ -1,0 +1,151 @@
+# Private package: built from this repository, never published to the AUR.
+#
+#   cd packaging/arch && makepkg -f            # builds dalinar-*.pkg.tar.zst here
+#   sudo pacman -U dalinar-*-x86_64.pkg.tar.zst
+#
+# It packages the repository's committed HEAD (`git archive`), not the
+# working tree; set DALINAR_REF to package another commit or branch.
+# Rust installed with rustup outside pacman doesn't satisfy `cargo`: then
+# build with `makepkg -f --nodeps` (pacman -U still enforces `podman`).
+# See ADR-0006 (Arch package) and ADR-0008 (user unit + lingering).
+
+pkgname=dalinar
+pkgrel=1
+pkgdesc='Local AI models: Engines in rootless Podman containers behind one OpenAI-compatible Gateway'
+arch=('x86_64')
+license=('LicenseRef-UNLICENSED')
+# polkit: pkexec runs the first-run wizard's one privileged helper (22,
+# ADR-0009) and the self-update helper (23, ADR-0010); minisign signs
+# releases (publish.sh), it isn't needed to verify them.
+# webkit2gtk-4.1, gtk3 and libayatana-appindicator: the desktop shell's
+# window and tray icon (20, SPEC-C-11).
+depends=('glibc' 'libgcc' 'podman' 'polkit' 'webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator')
+makedepends=('cargo' 'git')
+optdepends=('jq: the smoke test, /usr/share/dalinar/smoke.sh'
+            'minisign: signing releases for self-update (publish.sh)')
+install=dalinar.install
+# makepkg.conf's LTO adds -flto to CFLAGS, so aws-lc-sys (rustls) is built as
+# GCC LTO bitcode that rust-lld can't link.
+options=('!lto')
+source=()
+
+_repo="$(git -C "$startdir" rev-parse --show-toplevel)"
+_ref="${DALINAR_REF:-HEAD}"
+
+# <workspace version>.r<commit count>.g<short hash> of the packaged commit.
+# Computed here rather than in pkgver(), which would rewrite this file on
+# every build.
+_version() {
+    printf '%s.r%s.g%s' \
+        "$(git -C "$_repo" show "$_ref:Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -n1)" \
+        "$(git -C "$_repo" rev-list --count "$_ref")" \
+        "$(git -C "$_repo" rev-parse --short=7 "$_ref")"
+}
+pkgver="$(_version)"
+
+# The package must run on any x86-64 PC, not just the one that built it.
+# CachyOS's makepkg.conf builds with -march=native / target-cpu=native, which
+# put AVX-512 into a binary built on a Zen 4 machine, and it died with SIGILL
+# on a Zen 3 EPYC. Pin a portable baseline instead. x86-64-v2 (SSE4.2,
+# POPCNT) runs on every CPU from about 2009; Dalinar isn't compute-bound,
+# and aws-lc still picks AVX2/AVX-512 at runtime for its crypto.
+_portable_flags() {
+    local cpu=x86-64-v2
+    export RUSTFLAGS="-C opt-level=3 -C target-cpu=$cpu"
+    CFLAGS="$(sed -E "s/-march=[^ ]+/-march=$cpu/g; s/-mtune=[^ ]+/-mtune=generic/g" <<<"$CFLAGS")"
+    CXXFLAGS="$(sed -E "s/-march=[^ ]+/-march=$cpu/g; s/-mtune=[^ ]+/-mtune=generic/g" <<<"$CXXFLAGS")"
+    export CFLAGS CXXFLAGS
+    local f
+    for f in "$RUSTFLAGS" "$CFLAGS" "$CXXFLAGS"; do
+        if [[ $f == *native* ]]; then
+            error "Refusing a CPU-specific build: '$f' still says native."
+            return 1
+        fi
+    done
+}
+
+prepare() {
+    if [[ $_ref == HEAD && -n "$(git -C "$_repo" status --porcelain --untracked-files=no)" ]]; then
+        warning "Uncommitted changes in $_repo are not packaged (it builds $_ref)."
+    fi
+    rm -rf "$srcdir/$pkgname"
+    mkdir -p "$srcdir/$pkgname"
+    git -C "$_repo" archive --format=tar "$_ref" | tar -x -C "$srcdir/$pkgname"
+
+    cd "$srcdir/$pkgname"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$srcdir/$pkgname"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+    # The version Self-Update compares releases against (pacman's order).
+    export DALINAR_PKGVER="$pkgver-$pkgrel"
+    _portable_flags
+    cargo build --frozen --release -p dalinar --bin dalinar
+    cargo build --frozen --release -p dalinar-release --bin dalinar-update-helper
+    cargo build --frozen --release -p dalinar-shell --bin dalinar-shell
+}
+
+check() {
+    cd "$srcdir/$pkgname"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+    # Same flags as build(), so the release binaries aren't rebuilt.
+    _portable_flags
+    cargo test --frozen --workspace
+    # Ticket 02 (ADR-0012): the shipped example is the canonical config —
+    # the real Release Location URL and release public key, not placeholders.
+    ex=packaging/arch/self-update.toml.example
+    grep -q '^location = "https://raw.githubusercontent.com/NamelessTed/dalinar-releases/main/releases/"$' "$ex" \
+        || { error "$ex is not the canonical Release Location URL"; return 1; }
+    grep -q '^public_key = "RWSgxIlGEaIvJVn5Yf4I46lPC4DNhvv5qgcVmJkCVl5EdyJ/VhW7/9qO"$' "$ex" \
+        || { error "$ex is not the release public key (key ID 252FA2114689C4A0)"; return 1; }
+    # Ticket 04: install.sh ships the same canonical Release Location and key
+    # for bootstrap mode, so a brand-new machine needs nothing carried by hand.
+    ins=packaging/arch/install.sh
+    grep -q 'release_location_default="https://raw.githubusercontent.com/NamelessTed/dalinar-releases/main/releases/"' "$ins" \
+        || { error "$ins does not embed the canonical Release Location URL"; return 1; }
+    grep -q 'release_key_default="RWSgxIlGEaIvJVn5Yf4I46lPC4DNhvv5qgcVmJkCVl5EdyJ/VhW7/9qO"' "$ins" \
+        || { error "$ins does not embed the release public key (key ID 252FA2114689C4A0)"; return 1; }
+}
+
+package() {
+    cd "$srcdir/$pkgname"
+    install -Dm755 target/release/dalinar "$pkgdir/usr/bin/dalinar"
+    install -Dm644 packaging/arch/dalinar.service "$pkgdir/usr/lib/systemd/user/dalinar.service"
+    install -Dm755 packaging/arch/smoke.sh "$pkgdir/usr/share/dalinar/smoke.sh"
+    # One-command install/upgrade for another PC (32); it also sits next to
+    # the built package in this folder. Ticket 04: the fetch tool next to it
+    # is what bootstrap mode runs, so the pair ships together.
+    install -Dm755 packaging/arch/install.sh "$pkgdir/usr/share/dalinar/install.sh"
+    install -Dm755 packaging/arch/fetch-from-release-repo.sh "$pkgdir/usr/share/dalinar/fetch-from-release-repo.sh"
+    install -Dm755 packaging/arch/dalinar-host-setup "$pkgdir/usr/lib/dalinar/dalinar-host-setup"
+    install -Dm644 packaging/arch/org.dalinar.host-setup.policy \
+        "$pkgdir/usr/share/polkit-1/actions/org.dalinar.host-setup.policy"
+    install -Dm644 packaging/arch/README.md "$pkgdir/usr/share/doc/dalinar/README.md"
+    # Self-update (23, ADR-0010): the root helper, run only through pkexec.
+    install -Dm755 target/release/dalinar-update-helper "$pkgdir/usr/lib/dalinar/dalinar-update-helper"
+    install -Dm644 packaging/arch/org.dalinar.self-update.policy \
+        "$pkgdir/usr/share/polkit-1/actions/org.dalinar.self-update.policy"
+    install -Dm644 packaging/arch/self-update.toml.example "$pkgdir/usr/share/doc/dalinar/self-update.toml.example"
+    install -Dm644 packaging/arch/49-dalinar-self-update.rules.example \
+        "$pkgdir/usr/share/doc/dalinar/49-dalinar-self-update.rules.example"
+    install -Dm755 packaging/arch/publish.sh "$pkgdir/usr/share/dalinar/publish.sh"
+    # The desktop shell (20, SPEC-C-11): the window and tray. The autostart
+    # entry starts it in the tray only; the menu entry opens the window.
+    install -Dm755 target/release/dalinar-shell "$pkgdir/usr/bin/dalinar-shell"
+    install -Dm644 packaging/arch/dalinar.desktop "$pkgdir/usr/share/applications/dalinar.desktop"
+    install -Dm644 packaging/arch/dalinar-shell-autostart.desktop \
+        "$pkgdir/etc/xdg/autostart/dalinar-shell.desktop"
+    install -Dm644 crates/dalinar-shell/icons/32x32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/dalinar.png"
+    install -Dm644 crates/dalinar-shell/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/dalinar.png"
+    install -Dm644 crates/dalinar-shell/icons/128x128@2x.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/dalinar.png"
+    # Unlimited locked memory for user services (SPEC-C-10).
+    install -Dm644 packaging/arch/50-dalinar-memlock.conf \
+        "$pkgdir/usr/lib/systemd/system/user@.service.d/50-dalinar-memlock.conf"
+}

@@ -1,0 +1,739 @@
+# Strata: a purpose-built MoE offload engine (C++/HIP + a Python server),
+# not a llama.cpp fork. It plans a resident expert arena in system RAM on
+# purpose, so its RAM placement is Designed Offload and never a warning.
+#
+# The image is upstream's own published container (ADR-0004):
+# ghcr.io/niko1221/strata:<version>-rocm-gfx120x covers gfx1200 (RX 9060 XT)
+# and gfx1201 (Ryzen AI 9 300 / R9700). The host needs only the amdgpu
+# kernel driver (Linux 6.8+); the image carries the ROCm runtime.
+#
+# The image's entrypoint is `tini -- /opt/strata/entrypoint.sh` with CMD
+# `run`; the wrapper `/usr/local/bin/strata` is on PATH, so Dalinar replaces
+# the entrypoint with `strata launch` and passes the settings as flags
+# (docs/DOCKER.md, `strata launch --help`). The container port is 8080.
+
+schema_version = 1
+
+[engine]
+id = "strata"
+name = "Strata"
+description = "MoE offload engine: hot experts on the GPU, the resident expert arena pinned in system RAM, cold experts streamed from disk. Reads GGUF and safetensors."
+homepage = "https://github.com/Niko1221/Strata"
+support_level = "supported"
+
+[[builds]]
+id = "rocm"
+name = "ROCm (gfx1200 / gfx1201)"
+version = "0.2.22"
+gpu_stack = "rocm"
+gpu_architectures = ["gfx1200", "gfx1201"]
+support_level = "supported"
+device_name = "ROCm{index}"
+# The tag's digest is the registry's Docker-Content-Digest for
+# 0.2.22-rocm-gfx120x, probed read-only on ghcr.io on 2026-11-27 (no image
+# pulled; the same probe reproduced the 0.2.21 pin exactly); download_bytes
+# is the sum of the image's nine compressed layers.
+image = { reference = "ghcr.io/niko1221/strata:0.2.22-rocm-gfx120x", digest = "sha256:091093e311d7fceb39fe93df3a7db3741b2d2cc6999d71a685441280437be18b", download_bytes = 977758431 }
+
+[launch]
+api = "openai"
+port = 8080
+# `strata launch` reads the Model folder, the Family, the size and the
+# context from flags; --yes skips the interactive plan confirmation.
+#
+# The entrypoint is a small `sh` wrapper around it, doing what upstream's
+# own /opt/strata/entrypoint.sh does around `strata launch --no-tui`
+# (which returns as soon as the server answers; without the wrapper the
+# container ended there and took the server with it, found on a real
+# Inkling-2-Mini start on this Host, 2026-11-26):
+# - first, drop a run config an older Dalinar's containers wrote that names
+#   Strata's derived files under the container's own `/packs` (gone with
+#   that container; the start then failed "the model's tokenizer is
+#   missing"), so this start prepares them again, under /data;
+# - run `strata launch` with the arguments below ("$@"); its exit code is
+#   the container's if it fails;
+# - stay up while `strata launch --status` says ready (three misses in a
+#   row end it, like upstream's loop), and on SIGTERM stop the launch or
+#   `strata launch --stop` the server (it drains and unpins RAM).
+# No braces in it: `{...}` are Dalinar's placeholders.
+entrypoint = ["sh", "-c", '''
+for c in /data/install/strata-*.json; do
+  [ -f "$c" ] || continue
+  p=$(grep -o '"/packs/[^"]*"' "$c" | head -n 1 | tr -d '"')
+  if [ -n "$p" ] && [ ! -e "$p" ]; then
+    rm -f "$c"
+    echo "[!] Dropped $c: it names $p, which only an earlier container had. Strata prepares it again under /data." >&2
+  fi
+done
+trap 'kill -TERM $pid 2>/dev/null; strata launch --stop; exit 0' TERM INT
+strata launch "$@" & pid=$!
+wait $pid; rc=$?
+[ $rc -eq 0 ] || exit $rc
+bad=0
+while [ $bad -lt 3 ]; do
+  sleep 10 & wait $!
+  if strata launch --status --output json 2>/dev/null | grep -q '"state": *"ready"'; then bad=0; else bad=$((bad+1)); fi
+done
+echo "[X] Strata is no longer serving: strata launch --status stopped saying ready." >&2
+exit 1
+''', "strata-launch"]
+# `--model-path` is the chosen Model's own folder (SPEC-C-5), so Strata
+# loads that Model and nothing else from the Library. `--data-dir` keeps
+# Strata's derived files (prepared packs, tokenizer, MTP layer, drafters,
+# picture reader) in the Engine's state under /data, as upstream's
+# entrypoint does. `--access lan`: the server listens on the container's
+# own addresses, not only its loopback, so the port Dalinar publishes (on
+# the Host's 127.0.0.1 only) reaches it; Strata then insists on a key.
+# `--backend auto`: the engine's own default, declared — pick the backend
+# for the card (cmd.py, v0.2.22: nvidia|amd|intel|auto).
+# Strata always enforces an API key (research/strata.md "API"): Dalinar
+# gives each Instance its own in STRATA_API_KEY and sends it itself.
+args = ["--model-path", "{model_dir}", "--data-dir", "/data/Strata-data", "--access", "lan", "--port", "{port}", "--yes", "--no-tui", "--api-key-env", "STRATA_API_KEY", "--backend", "auto"]
+api_key_env = "STRATA_API_KEY"
+
+# Log wording that means the Engine ran out of VRAM. Unverified: no real
+# out-of-VRAM run has been seen yet. These are the HIP runtime's own
+# allocation errors (Strata's kernels are HIP + ggml parts); calibrate on
+# the first real crash.
+vram_oom_markers = [
+  "hipMalloc failed: out of memory",
+  "hipErrorOutOfMemory",
+  "HIP out of memory",
+]
+
+# How Strata says why it stopped: `strata launch` prints its failures as
+# `strata: ...` on stderr (strata_cli/launch/cmd.py `fail`), e.g. "strata:
+# The engine stopped while it was loading the model (exit code 1): unknown
+# option: --resident-budget-gib. ..." or "strata: Qwen3.8-Flash-Next Coder
+# has no size IQ2_XS. It offers: IQ1_M." (the user's Instances,
+# 2026-11-26); an engine's own refusal is "unknown option: ...".
+error_markers = ["strata: ", "unknown option: ", "[X] "]
+
+# Upstream's own run line (research/strata.md "Launch"): `--ulimit
+# memlock=-1:-1` (an 8 MiB cap caused 142 engine pauses on this Host),
+# `--shm-size 2g`, `--stop-timeout 120` (it drains and unpins RAM), and
+# `/data` for the derived packs, MTP layer and drafters it fetches itself.
+# The image's tini is replaced by the `strata launch` entrypoint, so Podman
+# runs the init process.
+[launch.container]
+init = true
+unlimited_memlock = true
+shm_size_bytes = 2147483648
+stop_grace_s = 120
+state_dir = "/data"
+
+# The /data self-download rule (ticket 04; ticket 25's comment) —
+# DECISION: accept. Strata fetches its derived files into /data at launch,
+# outside the Model Source: the drafters (0.3 to 1.2 GB, the size shown
+# before the download), the MTP draft layer (about 5 GB), the picture
+# reader (about 0.9 GB) and the prepared packs (conversions of the
+# user's own Model files) (docs/DOCKER.md v0.2.22: "/data for the derived
+# packs, MTP layer and drafters it fetches itself"; cmd.py --drafting /
+# --vision, v0.2.22). Accept because: (1) forcing it off is impossible —
+# the speculative methods are `drafter = "engine"`, and even a plain start
+# prepares its tokenizer and packs under /data (a start failed on that
+# before the entrypoint above re-prepares them, 2026-11-26); (2) routing
+# them through the Model Source is not possible — Strata fetches them
+# itself, at launch, sized to the Model and the engine, from no upstream
+# feed Dalinar could list; (3) they land in the Engine's own persistent
+# state directory (state_dir, mounted per-Engine and covered by
+# tests/strata.rs), they are bounded and named, and the user has already
+# accepted Model downloads for this Engine.
+
+# /health answers 200 once the server is up and a model is loaded, and
+# needs no API key (serve/server.py). Loading a 40 GB MoE takes minutes, so
+# the timeout is generous.
+[launch.health]
+path = "/health"
+expect_status = 200
+interval_ms = 5000
+startup_timeout_s = 1800
+
+# Which engine binary runs the Model and which entry of Strata's catalog it
+# is. Both follow the Model the Profile runs (`default_from_model`): the
+# family from its Model Family, else its GGUF architecture (Qwen3.6-35B-A3B
+# is `qwen35moe`, Qwen3.8-Flash-Next and its fine-tunes `qwen4exp`,
+# Inkling-2-Mini `inkling2_loop`, read from the GGUF headers on this Host); the
+# size from its quantization. Families and sizes: research/strata.md
+# "Models" (docs/MODELS.md, `strata launch`'s catalog).
+[[settings]]
+id = "family"
+name = "Model Family"
+description = "Which Strata engine binary runs the Model. Follows the Model unless you pick one."
+tier = "basic"
+type = "enum"
+default = "qwen36"
+default_from_model = "family"
+args = ["--family", "{value}"]
+
+[[settings.options]]
+value = "qwen36"
+label = "Qwen3.6"
+model_families = ["Qwen/Qwen3.6-35B-A3B", "Qwen3.6-35B-A3B"]
+model_architectures = ["qwen35moe"]
+
+[[settings.options]]
+value = "swift"
+label = "Swift 1.5"
+model_families = ["ukisai/Swift-1.5-Qwen3.8-Flash-Next", "Swift-1.5-Qwen3.8-Flash-Next"]
+
+[[settings.options]]
+value = "coder"
+label = "Qwen3.8-Flash-Next Coder"
+model_families = ["ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder", "Qwen3.8-Flash-Next-Coder"]
+
+[[settings.options]]
+value = "gyro"
+label = "Qwen3.8-Flash-Next Gyro"
+model_families = ["agentionai/Qwen3.8-Flash-Next-Gyro", "Qwen3.8-Flash-Next-Gyro"]
+
+[[settings.options]]
+value = "qwen"
+label = "Qwen3.8-Flash-Next"
+model_families = ["Qwen/Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next"]
+model_architectures = ["qwen4exp"]
+
+[[settings.options]]
+value = "hy4-flash"
+label = "Tencent Hy4-Flash"
+model_families = ["tencent/Hy4-Flash", "Hy4-Flash"]
+
+[[settings.options]]
+value = "inkling-2-mini"
+label = "Inkling-2-Mini"
+model_families = ["Inkling-2-Mini"]
+model_architectures = ["inkling2", "inkling2_loop"]
+
+[[settings]]
+id = "model_size"
+name = "Size"
+description = "The size name in Strata's catalog. Follows the Model's quantization unless you pick one."
+tier = "basic"
+type = "enum"
+default = "UD-Q4_K_XL"
+default_from_model = "quantization"
+args = ["--model", "{value}"]
+
+[[settings.options]]
+value = "UD-Q4_K_XL"
+label = "UD-Q4_K_XL"
+
+[[settings.options]]
+value = "UD-Q5_K_XL"
+label = "UD-Q5_K_XL"
+
+[[settings.options]]
+value = "UD-Q6_K_XL"
+label = "UD-Q6_K_XL"
+
+[[settings.options]]
+value = "UD-Q8_K_XL"
+label = "UD-Q8_K_XL"
+
+[[settings.options]]
+value = "UD-IQ4_XS"
+label = "UD-IQ4_XS"
+
+[[settings.options]]
+value = "UD-IQ1_S"
+label = "UD-IQ1_S"
+
+[[settings.options]]
+value = "Q8_0"
+label = "Q8_0"
+
+[[settings.options]]
+value = "Q2_0"
+label = "Q2_0"
+
+[[settings.options]]
+value = "IQ1_M"
+label = "IQ1_M"
+
+[[settings.options]]
+value = "IQ2_XS"
+label = "IQ2_XS"
+
+[[settings.options]]
+value = "IQ3_XXS"
+label = "IQ3_XXS"
+
+[[settings.options]]
+value = "IQ3_S"
+label = "IQ3_S"
+
+[[settings.options]]
+value = "Gyro-S"
+label = "Gyro-S"
+
+[[settings.options]]
+value = "Gyro-M"
+label = "Gyro-M"
+
+[[settings.options]]
+value = "SQ-10"
+label = "SQ-10"
+
+[[settings.options]]
+value = "SQ-15"
+label = "SQ-15"
+
+[[settings.options]]
+value = "SQ-20"
+label = "SQ-20"
+
+[[settings.options]]
+value = "SQ-64"
+label = "SQ-64"
+
+[[settings.options]]
+value = "SQ-96"
+label = "SQ-96"
+
+[[settings.options]]
+value = "SQ-128"
+label = "SQ-128"
+
+[[settings]]
+id = "context_length"
+name = "Context length"
+description = "Tokens of context the Instance keeps."
+tier = "basic"
+type = "integer"
+default = 32768
+min = 4096
+# `strata launch` offers 8K to 512K, priced for the extra memory
+# (TERMINAL_LAUNCH.md, v0.2.22, "Context (8K to 512K, with the extra
+# memory each costs)"); the manifest's old 256K cap was below it.
+max = 524288
+step = 1024
+unit = "tokens"
+role = "context_length"
+args = ["--context", "{value}"]
+
+# Bytes per KV element per format. A cell (one token, one QSA layer) is
+# 4 heads × 128 × 2 = 1,024 elements, and upstream's `strata generate
+# --help` (docs/AI_REFERENCE.md) prices it at int8 1,056 B, k8v4 816 B,
+# q4_0 half of int8, fp16 double — so per element: 1.03125, 0.796875,
+# 0.515625, 2.0625 (int8's extra 32 B is the per-block scale); fp8 one
+# byte.
+#
+# Which engine takes which (0.2.21, `strata launch --help`, setup.py): the
+# Qwen3.8-Flash-Next engine int8, q4_0, k8v4, fp16; Qwen3.6's engine fp16 or
+# fp8 (its default is fp32, which `strata launch` doesn't offer; int8 and
+# the rest are dropped with a warning); strata-inkling fp16 or fp8 on AMD
+# (k8v4/k8v8 are CUDA-only); Hy4-Flash has no KV setting.
+[[settings]]
+id = "kv"
+name = "KV cache format"
+description = "How the context cache is stored."
+tier = "advanced"
+type = "enum"
+default = "int8"
+engine_decides = true
+args = ["--kv", "{value}"]
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro", "qwen36", "inkling-2-mini"] }
+
+[[settings.options]]
+value = "int8"
+label = "int8"
+bytes_per_element = 1.03125
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro"] }
+
+[[settings.options]]
+value = "k8v4"
+label = "k8v4"
+bytes_per_element = 0.796875
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro"] }
+
+[[settings.options]]
+value = "q4_0"
+label = "q4_0"
+bytes_per_element = 0.515625
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro"] }
+
+[[settings.options]]
+value = "fp16"
+label = "fp16"
+bytes_per_element = 2.0625
+
+[[settings.options]]
+value = "fp8"
+label = "fp8"
+bytes_per_element = 1.0
+applies_to = { setting = "family", values = ["qwen36", "inkling-2-mini"] }
+
+# Upstream's own default: on when the Model can read pictures and the
+# engine has the picture reader; "on" picks the reader by the card's VRAM
+# — the CPU reader under 24 GB (zero VRAM), the GPU reader from 24 GB
+# (cmd.py --vision, v0.2.22; TERMINAL_LAUNCH.md v0.2.22 "Pictures: ... on
+# by default, the reader adds about 0.9 GB, runs on the CPU for a card
+# under 24 GB"). Strata decides per Model, so nothing is sent unless the
+# user picks; the estimate assumes the default (on).
+[[settings]]
+id = "vision"
+name = "Vision"
+description = "Where image inputs are processed."
+tier = "advanced"
+type = "enum"
+default = "on"
+engine_decides = true
+args = ["--vision", "{value}"]
+
+[[settings.options]]
+value = "off"
+label = "Off"
+
+[[settings.options]]
+value = "on"
+label = "On"
+
+[[settings.options]]
+value = "gpu"
+label = "On GPU"
+
+[[settings.options]]
+value = "cpu"
+label = "On CPU"
+
+# Strata fits the count to the card by default (`strata launch --help`:
+# 1 to 64; Inkling-2-Mini runs up to 64, the Qwen engine keeps 16 on AMD,
+# Hy4-Flash answers one); the estimate assumes one. The per-Family caps
+# come from `.scratch/engine-catalog/research/strata.md` "Family parallel
+# caps are enforced" (`cmd.py` `--parallel` help + `QWEN36.md` "Limits":
+# Qwen engine 16 on NVIDIA/AMD, Qwen3.6 max 8, Hy4 answers one;
+# https://raw.githubusercontent.com/Niko1221/Strata/HEAD/docs/QWEN36.md),
+# so each cap rides in a `ranges` entry and the editor shows the
+# Family's range, not the global 1..64.
+[[settings]]
+id = "parallel"
+name = "Parallel requests"
+description = "Requests served at once; each gets the full context length."
+tier = "advanced"
+type = "integer"
+default = 1
+min = 1
+max = 64
+step = 1
+unit = "requests"
+engine_decides = true
+args = ["--parallel", "{value}"]
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro", "qwen36", "inkling-2-mini"] }
+ranges = [
+    { applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro"] }, min = 1, max = 16 },
+    { applies_to = { setting = "family", values = ["qwen36"] }, min = 1, max = 8 },
+    { applies_to = { setting = "family", values = ["hy4-flash"] }, min = 1, max = 1 },
+]
+
+# The resident expert arena in system RAM, in GiB (`--resident-budget-gib`,
+# passed through `strata launch --set`). Strata plans from host RAM: the
+# rule is RAM >= the experts of shard 1 plus ~10 GB. Only the
+# Qwen3.8-Flash-Next engine has it: `strata-inkling` exits with `unknown
+# option: --resident-budget-gib`, `strata-hy4` refuses flags it doesn't
+# know, and Strata's own setup calls it a Flash-Next setting for Qwen3.6
+# (setup.py install_own_path, 0.2.21).
+# The default is the rule upstream's setup applies to this 64 GB Host:
+# "most-used experts outside VRAM pinned within RAM less 17 GB"
+# (strata_control/setup_config.py, 0.2.22) — 64 - 17 = 47 GiB.
+[[settings]]
+id = "resident_budget"
+name = "Resident budget"
+description = "System RAM pinned for the resident expert arena, in GiB."
+tier = "advanced"
+type = "integer"
+default = 47
+min = 8
+max = 64
+step = 1
+unit = "GiB"
+engine_decides = true
+args = ["--set", "resident-budget-gib={value}"]
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro"] }
+
+# `--set prefill=N`: the prompt chunk — tokens of prompt the MoE prompt
+# kernels read in one go. Qwen3.6's auto takes the largest of 4096 / 2048
+# / 1024 that fits; hybrid mode runs 2048, 1024 on a card with 7.5 GiB
+# free and 512 with 5.5 (this 16 GB card is in the 1024 band), and 512
+# gives the base engine's text bit for bit (docs/QWEN36.md "Prompt
+# chunk", v0.2.22). The Qwen3.8-Flash-Next engine's help documents the
+# same `--prefill CHUNK` (its `--help`, 0.2.21 image; MULTI_GPU.md runs it
+# on GGUF files), so both Qwen engines get it. Strata picks by default
+# (params.py PLAIN: "auto picks for your card"); the estimate assumes the
+# default.
+[[settings]]
+id = "prefill"
+name = "Prompt chunk"
+description = "Tokens of prompt the Qwen engines read in one go."
+tier = "advanced"
+type = "integer"
+default = 1024
+min = 512
+max = 4096
+step = 128
+unit = "tokens"
+engine_decides = true
+args = ["--set", "prefill={value}"]
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro", "qwen36"] }
+
+# `--set kv-resident=N`: KV streaming — N cells (one per token, per QSA
+# layer) of the conversation memory stay in VRAM, the rest stream from
+# pinned RAM. The engine takes 0 (its default: all of it in VRAM) or at
+# least 20480, so the editor offers 0 or a multiple of 20480; 128K cells
+# covers a 128K-token context. The step's granularity is the engine's own
+# minimum (its `--help`, 0.2.21 image; AMD_HIP.md runs --kv-resident 32768
+# on the R9700). Strata decides by default; the estimate assumes the
+# default (all of the cache in VRAM).
+[[settings]]
+id = "kv_resident"
+name = "KV resident"
+description = "Cells of context memory kept in VRAM; the rest streams from RAM."
+tier = "advanced"
+type = "integer"
+default = 0
+min = 0
+max = 131072
+step = 20480
+unit = "cells"
+engine_decides = true
+args = ["--set", "kv-resident={value}"]
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro"] }
+
+# `--set vram-reserve-mib=N`: graphics memory kept free for other
+# programs (params.py PLAIN, v0.2.22). The engine's own default is 1536
+# (the Footprint above prices that 1.5 GiB beside the arena); Strata
+# decides unless the user picks. The engine starts only while it can
+# reserve what it is told, so the editor's 8 GiB bound is a display
+# limit, not an engine constant.
+[[settings]]
+id = "vram_reserve"
+name = "VRAM reserve"
+description = "Graphics memory kept free for other programs, in MiB."
+tier = "advanced"
+type = "integer"
+default = 1536
+min = 0
+max = 8192
+step = 128
+unit = "MiB"
+engine_decides = true
+args = ["--set", "vram-reserve-mib={value}"]
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro"] }
+
+# `--set expert-cache=N`: expert blobs kept resident in VRAM instead of
+# the resident RAM arena (the engine's `--help`, 0.2.21 image: "keep N
+# expert blobs resident in VRAM ... DEFAULT 0"; params.py PLAIN: "auto
+# picks the most that fit your card"). 0 is the engine's default (it
+# picks); 512 is a full layer of Qwen3.8-Flash-Next (MODELS.md, v0.2.22:
+# "each layer's 512 experts"). Strata decides by default.
+[[settings]]
+id = "expert_cache"
+name = "Expert cache"
+description = "Expert blobs kept in VRAM instead of the RAM arena."
+tier = "advanced"
+type = "integer"
+default = 0
+min = 0
+max = 512
+step = 1
+unit = "experts"
+engine_decides = true
+args = ["--set", "expert-cache={value}"]
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro"] }
+
+# Strata's default is `skip` (`strata launch --help`); a tuning run is
+# measured once per Model and placement and reused.
+# Only the Qwen engines have tuning knobs: `strata launch` skips it for
+# Inkling-2-Mini and Hy4-Flash (launch/runner.py).
+[[settings]]
+id = "tune"
+name = "Tuning"
+description = "hipBLASLt tuning tables (on-box benchmark, not compilation)."
+tier = "advanced"
+type = "enum"
+default = "skip"
+engine_decides = true
+args = ["--tune", "{value}"]
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro", "qwen36"] }
+
+[[settings.options]]
+value = "quick"
+label = "Quick"
+
+[[settings.options]]
+value = "thorough"
+label = "Thorough"
+
+[[settings.options]]
+value = "skip"
+label = "Skip"
+
+# Drafting per family (`strata launch --help` and `--plan` on each Library
+# Model, 0.2.21). `--drafting` takes auto | mtp | dflash2 | off; Strata
+# fetches every drafter it needs itself, into its own state.
+# - Qwen3.6 drafts with the MTP block inside Unsloth's MTP GGUFs.
+[[speculative_methods]]
+id = "mtp"
+kind = "mtp"
+name = "MTP"
+description = "Multi-token prediction from the Model's own MTP layers."
+needs_drafter = false
+args = ["--drafting", "mtp"]
+applies_to = { setting = "family", values = ["qwen36"] }
+
+# - Qwen3.8-Flash-Next and its fine-tunes: a separate MTP draft layer that
+#   Strata downloads on the first start (5.2 GB for Swift 1.5 IQ2_XS).
+[[speculative_methods]]
+id = "mtp-layer"
+kind = "mtp"
+name = "MTP (Strata's draft layer)"
+description = "Multi-token prediction with the MTP draft layer Strata downloads for this Model on the first start (about 5 GB)."
+needs_drafter = false
+drafter = "engine"
+args = ["--drafting", "mtp"]
+applies_to = { setting = "family", values = ["qwen", "swift", "coder", "gyro"] }
+
+# - DFlash2 is for Qwen3.8-Flash-Next itself: on Swift 1.5 and Qwen3.6 the
+#   plan says "DFlash2 is for Qwen3.8-Flash-Next only" and uses MTP. Strata
+#   downloads its drafter (0.3 to 1.2 GB) and serves one request at a time.
+[[speculative_methods]]
+id = "dflash2"
+kind = "dflash"
+name = "DFlash2"
+description = "The DFlash2 drafter, which Strata downloads once (0.3 to 1.2 GB). One request at a time."
+needs_drafter = false
+drafter = "engine"
+args = ["--drafting", "dflash2"]
+applies_to = { setting = "family", values = ["qwen"] }
+
+# - Inkling-2-Mini: the DSpark drafter (built into the GGUF, the plan says
+#   "DSpark Block-8 (built into the model)"). `strata launch` has no
+#   `dspark` word: `auto` turns it on, measured at the first start and kept
+#   only when it is faster; `mtp` and `dflash2` are ignored for Inkling.
+[[speculative_methods]]
+id = "dspark"
+kind = "dspark"
+name = "DSpark"
+description = "Inkling-2-Mini's DSpark drafter. Strata measures it on the first start and keeps it only when it is faster."
+needs_drafter = false
+drafter = "engine"
+support_level = "beta"
+args = ["--drafting", "auto"]
+applies_to = { setting = "family", values = ["inkling-2-mini"] }
+
+# Strata drafts on its own (`--drafting auto`, its default) unless told
+# not to, so Off has to say it (SPEC-C-7). The speculative-decoding dropdown
+# is the one place drafting is chosen; there is no separate setting.
+[speculative_off]
+args = ["--drafting", "off"]
+
+# Multi-Device (docs/MULTI_GPU.md, v0.2.22): the container sees exactly
+# the Profile's Devices (Dalinar's GPU access), so the engine's own rule
+# applies to exactly them: `--split-engine auto` tries every placement of
+# two, three or four cards, proportional to free VRAM, and places whole
+# layers; each Device keeps the session state of the layers it runs (the
+# KV cache of the full context, per Device — the Split Mode's default
+# `context_cache` "split", which the Footprint Estimate reads). `--gpu`
+# and `--gpu-roles` (one role per card) are not renderable: Split Mode
+# args carry no per-Device values — that placeholder is the missing
+# capability (ticket 04, comment).
+[multi_device]
+supported = true
+
+[[multi_device.split_modes]]
+id = "layer-split"
+name = "Layer split"
+description = "Whole layers, placed by the engine across the Devices (every placement tried, proportional to free VRAM); each Device keeps the context cache of its layers."
+min_devices = 2
+args = ["--split-engine", "auto"]
+
+# Strata keeps its expert arena in system RAM by design, for every Family
+# it runs (docs/CAPABILITIES.md, docs/AMD_HIP.md): RAM spilling is normal,
+# not a warning.
+[designed_offload]
+enabled = true
+
+# Only what Strata's catalog runs (story 76): its GGUF architectures, read
+# from the headers of upstream's own files on this Host. Its native
+# `.strata` packs and HF safetensors aren't Library Models Dalinar offers
+# for it. Inkling-2-Mini: Unsloth's root GGUFs moved to the mainline
+# `inkling2_loop` layout on 2026-11-23 (research/llama-cpp.md "Inkling 2
+# Mini"), and strata-inkling 0.1.66+ reports `arch=inkling2_loop` for
+# Inkling-2-Mini-UD-Q4_K_XL.gguf (Strata issue #6852); `inkling2` is the
+# earlier looped layout.
+[models]
+formats = ["gguf"]
+architectures = ["qwen35moe", "qwen4exp", "inkling2", "inkling2_loop"]
+
+# Paired Models (story 51): the GGUF entries of Strata's own catalog
+# (`strata launch`, docs/MODELS.md; research/strata.md "Models"), file names
+# checked against the Hugging Face repos on 2026-11-26. Support Levels per
+# docs/CAPABILITIES.md v0.2.21: Qwen3.6 "yes" on AMD; Inkling-2-Mini is
+# offered for rx9070 but not listed as public, so beta. Hy4-Flash ships only
+# as native `.strata` packs, which aren't Library Models (see [models]), and
+# Qwen3.8-Flash-Next's GGUFs are sharded per size folder, so neither is
+# paired here yet.
+[[paired_models]]
+id = "qwen3.6-35b-a3b-ud-q4-k-xl"
+name = "Qwen3.6-35B-A3B UD-Q4_K_XL"
+family = "Qwen/Qwen3.6-35B-A3B"
+format = "gguf"
+support_level = "supported"
+source = { kind = "huggingface", repo = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF", path = "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf" }
+
+[[paired_models]]
+id = "qwen3.6-35b-a3b-ud-q6-k-xl"
+name = "Qwen3.6-35B-A3B UD-Q6_K_XL"
+family = "Qwen/Qwen3.6-35B-A3B"
+format = "gguf"
+support_level = "supported"
+source = { kind = "huggingface", repo = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF", path = "Qwen3.6-35B-A3B-UD-Q6_K_XL.gguf" }
+
+[[paired_models]]
+id = "qwen3.6-35b-a3b-q8-0"
+name = "Qwen3.6-35B-A3B Q8_0"
+family = "Qwen/Qwen3.6-35B-A3B"
+format = "gguf"
+support_level = "supported"
+source = { kind = "huggingface", repo = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF", path = "Qwen3.6-35B-A3B-Q8_0.gguf" }
+
+[[paired_models]]
+id = "inkling-2-mini-ud-q4-k-xl"
+name = "Inkling-2-Mini UD-Q4_K_XL"
+family = "Inkling-2-Mini"
+format = "gguf"
+support_level = "beta"
+source = { kind = "huggingface", repo = "unsloth/Inkling-2-Mini-GGUF", path = "Inkling-2-Mini-UD-Q4_K_XL.gguf" }
+
+[[paired_models]]
+id = "inkling-2-mini-ud-q8-k-xl"
+name = "Inkling-2-Mini UD-Q8_K_XL"
+family = "Inkling-2-Mini"
+format = "gguf"
+support_level = "beta"
+source = { kind = "huggingface", repo = "unsloth/Inkling-2-Mini-GGUF", path = "Inkling-2-Mini-UD-Q8_K_XL.gguf" }
+
+# Footprint numbers researched from upstream docs on 2026-11-25
+# (docs/AI_REFERENCE.md, docs/CAPABILITIES.md, `strata generate --help`):
+# the engine reserves ~1.5 GiB of VRAM beside the arena (vram-reserve-mib
+# 1536), the prefill chunk plus reserve is ~0.77 GiB, and the server plus
+# pinned bookkeeping is ~2 GiB of system RAM.
+[footprint]
+vram_overhead_bytes = 1610612736
+ram_overhead_bytes = 2147483648
+ram_settings = [{ setting = "resident_budget", bytes_per_unit = 1073741824 }]
+
+[footprint.context_cache]
+# The cache scales with the Model's KV elements per token times the bytes
+# per element of the chosen KV format; each parallel request holds the
+# whole context length.
+scaling = "model_kv"
+cache_type_settings = ["kv"]
+parallel_setting = "parallel"
+
+[footprint.compute_buffer]
+base_bytes = 805306368
+terms = [{ bytes = 4.0, per = ["model.embedding_length"] }]
+
+[upstream_check]
+kind = "github_tag"
+reference = "Niko1221/Strata"

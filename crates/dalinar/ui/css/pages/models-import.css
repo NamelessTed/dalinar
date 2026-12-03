@@ -1,0 +1,41 @@
+/* Models → Import (13): the folder to scan, the scan table, the Family
+   confirmation, and the import options. Colors and borders come only from
+   tokens.css. */
+
+.scan-row { display: flex; gap: 8px; max-width: 760px; margin-bottom: 12px; }
+.scan-row .input { flex: 1; }
+
+/* The page's own notice: a scan result, an import result, or a refusal. */
+.import-notice { margin-bottom: 12px; }
+.import-notice.ok { border-color: var(--storm-500); }
+.import-notice.ok::before { content: "\2714  "; color: var(--storm-300); }
+
+/* Per Model: the include box next to the name it will get in the Library. */
+.model-check { display: inline-flex; gap: 8px; align-items: center; }
+.model-check .input { flex: 1; min-width: 160px; }
+input[type="checkbox"] { accent-color: var(--storm-500); width: 14px; height: 14px; }
+
+/* The Family guess: the status, and the box to confirm or correct it. */
+.family-cell { display: flex; flex-direction: column; gap: 3px; min-width: 200px; }
+.family-edit { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.family-input { min-width: 220px; font-family: var(--font-mono); font-size: 12px; }
+.family-actions { display: inline-flex; gap: 6px; }
+
+/* The import choices sit under the scan table. */
+.import-options {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  margin: 16px 0 12px;
+  padding: 10px 12px;
+  background: var(--leather-800);
+  border: var(--border-subtle);
+  border-radius: var(--radius);
+}
+.check { display: inline-flex; gap: 8px; align-items: center; }
+.check input[type="checkbox"] { flex: none; }
+
+#import-outcomes { margin-top: 4px; }
+
+/* Sizes never break mid-value. */
+#import-results .table th.right, #import-results .table td.right { white-space: nowrap; }

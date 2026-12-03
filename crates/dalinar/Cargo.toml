@@ -1,0 +1,55 @@
+[package]
+name = "dalinar"
+description = "Dalinar service: control API, Gateway and web UI server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dalinar"
+path = "src/main.rs"
+
+[dependencies]
+# Network access (19): Argon2id for the Dalinar password, a self-signed
+# certificate (rcgen) served with rustls, constant-time compares (subtle),
+# and our own hyper accept loop (the peer address decides Host vs network).
+argon2 = { workspace = true }
+axum = { workspace = true }
+bytes = { workspace = true }
+# Self-Update (23): signature checks, package names and versions, shared
+# with the root helper.
+dalinar-release = { workspace = true }
+futures-util = { workspace = true }
+getrandom = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+if-addrs = { workspace = true }
+libflate = { workspace = true }
+rcgen = { workspace = true }
+# The real Model Source (Hugging Face) needs HTTPS; the real Container
+# Runtime talks to Podman's API over a Unix socket.
+reqwest = { workspace = true, features = ["rustls"] }
+rust-embed = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+tar = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "process"] }
+tokio-rustls = { workspace = true }
+tokio-stream = { workspace = true }
+toml = { workspace = true }
+tower = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+base64 = { workspace = true }
+dalinar-testkit = { workspace = true }
+reqwest = { workspace = true, features = ["rustls"] }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

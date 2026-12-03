@@ -1,0 +1,29 @@
+[package]
+name = "dalinar-testkit"
+description = "In-process test harness and fakes for the Dalinar service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dalinar-dev"
+path = "src/bin/dalinar-dev.rs"
+
+[dependencies]
+axum = { workspace = true }
+bytes = { workspace = true }
+dalinar = { workspace = true }
+dalinar-release = { workspace = true }
+futures-util = { workspace = true }
+libflate.workspace = true
+# rustls + http2: the remote client speaks HTTPS (HTTP/2 by ALPN, as
+# browsers do) to network access (19).
+reqwest = { workspace = true, features = ["rustls", "http2"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+tar.workspace = true
+tempfile = { workspace = true }
+tokio = { workspace = true }

@@ -1,0 +1,13 @@
+/* Gateway & Access (19): Gateway addresses, network access, API keys. */
+.access-page { display: flex; flex-direction: column; gap: 16px; max-width: 860px; }
+.access-page .card { display: flex; flex-direction: column; gap: 10px; }
+.access-page h2 { margin: 0; }
+.access-page p { margin: 0; }
+.access-note { color: var(--parchment-muted); font-size: 12.5px; }
+.access-ok { color: var(--storm-300); font-size: 12.5px; }
+.access-urls { display: flex; flex-direction: column; gap: 6px; }
+.access-switch { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.access-fingerprint { font-family: var(--font-mono); font-size: 12px; word-break: break-all; color: var(--parchment-muted); }
+.new-key { border: 1px solid var(--storm-300); border-radius: var(--radius-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.new-key code { font-family: var(--font-mono); word-break: break-all; color: var(--parchment); }
+.access-command { margin: 0; font-family: var(--font-mono); font-size: 12px; color: var(--parchment-muted); white-space: pre-wrap; word-break: break-all; }

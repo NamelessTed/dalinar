@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dalinar
+GenericName=Local AI models
+Comment=Run local AI models and their Engines; the window onto the Dalinar service
+Exec=dalinar-shell
+Icon=dalinar
+Terminal=false
+Categories=Development;
+Keywords=AI;LLM;models;inference;

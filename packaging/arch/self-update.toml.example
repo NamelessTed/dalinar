@@ -1,0 +1,19 @@
+# Dalinar self-update config — the canonical config shipped in every package
+# (ticket 02, ADR-0012). install.sh copies this file to
+# /etc/dalinar/self-update.toml — root-owned, mode 644, in a root-owned
+# /etc/dalinar, as ADR-0010 requires — on a fresh install, and a re-install
+# never touches an existing /etc/dalinar/self-update.toml. A fresh install
+# therefore has self-update working with no hand-editing.
+#
+# The Release Location is the GitHub Release Repo: the raw-files base URL
+# (trailing `/`). The author signs on the NAS at Publish; `latest` names the
+# newest package, flipped last. The public key is the release key (minisign
+# key ID 252FA2114689C4A0), the trust root: only packages signed with it,
+# for their exact file name, are ever offered or installed.
+#
+# To change it (root decides which key is trusted):
+#   sudoedit /etc/dalinar/self-update.toml
+# then restart Dalinar: systemctl --user restart dalinar.service
+
+location = "https://raw.githubusercontent.com/NamelessTed/dalinar-releases/main/releases/"
+public_key = "RWSgxIlGEaIvJVn5Yf4I46lPC4DNhvv5qgcVmJkCVl5EdyJ/VhW7/9qO"

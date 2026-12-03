@@ -1,0 +1,1020 @@
+# Engine Manifest: Radiance (StillDeadcode), C++/HIP inference for AMD GPUs.
+# Schema: crates/dalinar/src/catalog/manifest.rs; guide: docs/dev/engine-manifests.md.
+# Researched 2026-11-24/25 (dalinar-agent-notes/research/radiance.md + Addendum):
+# - Official image docker.io/stilldeadcode/radiance, amd64 only. Tag 2.2.0
+#   (2026-11-19). Digest = the tag's OCI index digest, download_bytes = the
+#   linux/amd64 layers (both read from Docker Hub's registry API 2026-11-25).
+# - Its image config (same date) has Entrypoint ["radiance"], ExposedPorts
+#   8000/tcp and the label radiance.gpu-targets = "gfx1201;gfx11-generic;gfx1151":
+#   the published kernels cover the R9700 / RX 9070 (gfx1201) but NOT the
+#   RX 9060 XT (gfx1200). Compiling a gfx1200 image is ruled out (ADR-0004).
+# - The server takes only `--config <yaml>`.
+# - Paired Model source revisions pinned to the probed commit shas
+#   (Hugging Face API, 2026-11-27): a restart must not silently pull
+#   unreviewed weights (the GUIDE §4.11 tag/sha advice).
+schema_version = 1
+
+[engine]
+id = "radiance"
+name = "Radiance"
+description = "Inference server built for RDNA4 Radeon AI cards, with its own .rad Model format. Runs only the language Models on its official list, preconverted or converted on this Host."
+homepage = "https://codeberg.org/StillDeadcode/radiance"
+support_level = "beta"
+
+[[builds]]
+id = "rocm"
+name = "ROCm (official image)"
+version = "2.2.0"
+gpu_stack = "rocm"
+# Mirrors the image's `radiance.gpu-targets` label (see the top).
+gpu_architectures = ["gfx1201", "gfx11-generic", "gfx1151"]
+gpu_architectures_label = "radiance.gpu-targets"
+image = { reference = "docker.io/stilldeadcode/radiance:2.2.0", digest = "sha256:a70008971617b615ab01cca61d856003160b52c1d73866b0b88420af634cefa2", download_bytes = 251520488 }
+
+[launch]
+api = "openai"
+port = 8000
+args = ["--config", "{config_file}"]
+
+# Log wording that means the Engine ran out of VRAM. Unverified: no real
+# out-of-VRAM run has been seen yet. These are the HIP runtime's own
+# allocation errors (Radiance is C++/HIP); calibrate on the first real crash.
+vram_oom_markers = [
+  "hipMalloc failed: out of memory",
+  "hipErrorOutOfMemory",
+  "HIP out of memory",
+]
+
+# One Model per Instance (spec): exactly one entry under `models:`, named
+# after the Launch Profile, which is the model id clients send.
+[launch.config_file]
+path = "/etc/dalinar/radiance.yaml"
+format = "yaml"
+# The fleet base, verbatim from upstream's own compose files
+# (research/radiance.md "Fleet defaults", upstream deploy/compose/):
+# a scheduler load-timeout of 600 s (1800 s only for the biggest tp4
+# model) and gpu-headroom-mib 160 — the GUIDE §4.3 rule of 5 MiB per
+# compute unit on the R9700; 96 only on the tp4 model.
+[launch.config_file.base]
+server = { host = "0.0.0.0", port = "{port}" }
+[launch.config_file.base.scheduler]
+load-timeout = "600s"
+[launch.config_file.base.models."{name}"]
+model = "{model}"
+
+# Upstream's compose / `podman run`: `--init` so SIGTERM reaches the server
+# (allow 60 s to stop), seccomp unconfined (the default profile blocks
+# io_uring for n-gram table reads and NUMA mbind), unlimited memlock (pinned
+# host pools). Host networking is not needed: Dalinar publishes the port.
+[launch.container]
+init = true
+unconfined_seccomp = true
+unlimited_memlock = true
+stop_grace_s = 60
+
+[launch.health]
+# Works without an API key; 503 `stuck` once the device stops advancing.
+path = "/health"
+expect_status = 200
+# Upstream compose allows 15 min before health counts (big loads).
+startup_timeout_s = 1800
+
+[[settings]]
+id = "context_length"
+role = "context_length"
+name = "Context length"
+description = "The longest sequence one request may use (max-model-len)."
+tier = "basic"
+type = "integer"
+# Upstream's `max-model-len: 0` means the Model's training context, not
+# a limit to offer. The cap is the largest value upstream's own fleet
+# files run on the LLMs that fit here (131072); a per-Model cap can't
+# be said per Family (schema gap, ticket ec-05 Comments).
+min = 1024
+max = 131072
+step = 1024
+default = 32768
+unit = "tokens"
+config = { "models.{name}.max-model-len" = "{value}" }
+
+# The fleet's per-model concurrency (upstream's compose files, verbatim):
+# the small LLMs that fit one 16 GB card run 16 sequences (the MiniCPM
+# fleet), everything else the Engine default of 8 (research/radiance.md
+# "Fleet defaults").
+[[settings]]
+id = "max_num_seqs"
+name = "Parallel requests"
+description = "How many sequences are served at once (max-num-seqs). They share an elastic context-cache pool. The small LLMs default to the fleet's 16."
+tier = "basic"
+type = "enum"
+default = "8"
+default_from_model = "family"
+config = {}
+
+[[settings.options]]
+value = "4"
+label = "4"
+config = { "models.{name}.max-num-seqs" = 4 }
+
+[[settings.options]]
+value = "8"
+label = "8 (Engine default)"
+config = { "models.{name}.max-num-seqs" = 8 }
+
+[[settings.options]]
+value = "16"
+label = "16 (small-Models fleet)"
+model_families = ["openbmb/MiniCPM5-2B", "google/gemma-4-12B-it", "LiquidAI/LFM3-1.7B", "XHToken/Spark-X2.6-4B"]
+# `llama` is Radiance's own plugin id for MiniCPM5-2B (upstream
+# `docs/ARCHITECTURES.md`, table row 11: `llama`, quant `llama_dense_fp8`,
+# → `openbmb/MiniCPM5-2B`; recorded in
+# `dalinar-agent-notes/research/radiance-rad-container-architecture.md`), so
+# a `.rad` container for it states exactly that. Stated here (50, owed by 49)
+# so a genuine re-upload under another org still matches this Family; an
+# unrelated same-named Model of another architecture still does not.
+model_architectures = ["llama", "gemma4", "lfm3", "spark25"]
+config = { "models.{name}.max-num-seqs" = 16 }
+
+# The fleet's prefill chunks: the small LLMs batch 512 (small chunks keep
+# VRAM low), the Engine default 2048, and the mid LLMs' 4096 pattern shares
+# the expert copy across more tokens (research/radiance.md "Fleet
+# defaults").
+[[settings]]
+id = "max_num_batched_tokens"
+name = "Batched tokens"
+description = "How many tokens of prefill go into one step (max-num-batched-tokens). The small LLMs default to the fleet's 512, the mid LLMs to 4096."
+tier = "advanced"
+type = "enum"
+default = "2048"
+default_from_model = "family"
+config = {}
+
+[[settings.options]]
+value = "512"
+label = "512 (small-Models fleet)"
+model_families = ["openbmb/MiniCPM5-2B", "google/gemma-4-12B-it", "LiquidAI/LFM3-1.7B", "XHToken/Spark-X2.6-4B"]
+# Same id list as the `max-num-seqs` option above: `llama` is MiniCPM5-2B's
+# plugin id in Radiance's `docs/ARCHITECTURES.md` (see
+# `model_families` there and
+# `dalinar-agent-notes/research/radiance-rad-container-architecture.md`).
+model_architectures = ["llama", "gemma4", "lfm3", "spark25"]
+config = { "models.{name}.max-num-batched-tokens" = 512 }
+
+[[settings.options]]
+value = "2048"
+label = "2048 (Engine default)"
+config = { "models.{name}.max-num-batched-tokens" = 2048 }
+
+[[settings.options]]
+value = "4096"
+label = "4096 (mid-Models fleet)"
+model_families = ["Qwen/Qwen3.8-27B", "meta-models/Muse-Glimmer-30B"]
+model_architectures = ["qwen35", "museglimmer"]
+config = { "models.{name}.max-num-batched-tokens" = 4096 }
+
+# The fleet sets i8 on every LLM entry (research "Fleet defaults":
+# `kv-cache-dtype: i8` on all LLMs).
+[[settings]]
+id = "kv_cache_dtype"
+name = "Context cache type"
+description = "i8 halves what a token of context costs, at a tiny accuracy cost (upstream measured top-1 99.4% against bf16)."
+tier = "advanced"
+type = "enum"
+default = "i8"
+options = [
+  { value = "i8", label = "i8", bytes_per_element = 1.0 },
+  { value = "bf16", label = "bf16", bytes_per_element = 2.0 },
+]
+config = { "models.{name}.kv-cache-dtype" = "{value}" }
+
+# The fleet runs 160 (tp1/tp2): the GUIDE §4.3 headroom rule of 5 MiB per
+# compute unit on the R9700; upstream's manifest default is 96 (its tp4).
+[[settings]]
+id = "gpu_headroom_mib"
+name = "VRAM headroom"
+description = "VRAM left unclaimed on every Device (memory.gpu-headroom-mib). The fleet's 160 is the default."
+tier = "advanced"
+type = "integer"
+min = 0
+max = 65536
+default = 160
+unit = "MiB"
+config = { "memory.gpu-headroom-mib" = "{value}" }
+
+# The hardware queues each card keeps ready for the next stream: 1-24,
+# about 41 MiB of the card apiece (GUIDE §4.5); the Engine's default is 8.
+[[settings]]
+id = "queue_reserve"
+name = "Queue reserve"
+description = "Hardware queues each card keeps ready for the next stream (memory.queue-reserve). Nothing is sent unless you pick a value."
+tier = "advanced"
+type = "integer"
+min = 1
+max = 24
+default = 8
+engine_decides = true
+unit = "queues"
+config = { "memory.queue-reserve" = "{value}" }
+
+# Where the Model's token embedding and vision towers live (GUIDE §4.3):
+# the Engine's defaults (ram / vram) unless you pick otherwise.
+[[settings]]
+id = "embedding_placement"
+name = "Token embedding placement"
+description = "Where the token embedding lives: pinned host memory (the Engine's default) or on the card (models.{name}.embedding-placement)."
+tier = "advanced"
+type = "enum"
+default = "ram"
+engine_decides = true
+config = {}
+
+[[settings.options]]
+value = "ram"
+label = "In system RAM (Engine default)"
+config = { "models.{name}.embedding-placement" = "ram" }
+
+[[settings.options]]
+value = "vram"
+label = "On the card"
+config = { "models.{name}.embedding-placement" = "vram" }
+
+[[settings]]
+id = "vision_tower_placement"
+name = "Vision tower placement"
+description = "Where the vision encoder towers live: on the card (the Engine's default) or pinned in host memory, their VRAM to the context cache (models.{name}.vision-tower-placement)."
+tier = "advanced"
+type = "enum"
+default = "vram"
+engine_decides = true
+config = {}
+
+[[settings.options]]
+value = "vram"
+label = "On the card (Engine default)"
+config = { "models.{name}.vision-tower-placement" = "vram" }
+
+[[settings.options]]
+value = "ram"
+label = "In system RAM (crowded cards)"
+config = { "models.{name}.vision-tower-placement" = "ram" }
+
+# The host prefix cache: 0 = off (the Engine's default); the mid LLMs'
+# fleet runs 1024 (research/radiance.md "Fleet defaults").
+[[settings]]
+id = "prefix_cache_mib"
+name = "Host prefix cache"
+description = "Host RAM reserved for the prompt prefix cache, 0 = off (models.{name}.prefix-cache-mib). The mid LLMs default to the fleet's 1024."
+tier = "advanced"
+type = "enum"
+default = "0"
+default_from_model = "family"
+config = {}
+
+[[settings.options]]
+value = "0"
+label = "Off (Engine default)"
+config = { "models.{name}.prefix-cache-mib" = 0 }
+
+[[settings.options]]
+value = "1024"
+label = "1 GiB (mid-Models fleet)"
+model_families = ["Qwen/Qwen3.8-27B", "meta-models/Muse-Glimmer-30B"]
+model_architectures = ["qwen35", "museglimmer"]
+config = { "models.{name}.prefix-cache-mib" = 1024 }
+
+[[settings.options]]
+value = "4096"
+label = "4 GiB"
+config = { "models.{name}.prefix-cache-mib" = 4096 }
+
+[[settings]]
+id = "prefix_cache_ttl"
+name = "Prefix cache TTL"
+description = "How long a cached prefix stays hot, in seconds (models.{name}.prefix-cache-ttl). Nothing is sent unless you pick a value."
+tier = "advanced"
+type = "integer"
+min = 60
+max = 7200
+default = 3600
+engine_decides = true
+unit = "s"
+config = { "models.{name}.prefix-cache-ttl" = "{value}" }
+
+# Decode checkpointing: the Engine checkpoints every 2048 tokens; the mid
+# LLMs' fleet runs 4096 (research/radiance.md "Fleet defaults").
+[[settings]]
+id = "checkpoint_interval"
+name = "Checkpoint interval"
+description = "How often a running decode takes a checkpoint, in tokens (models.{name}.checkpoint-interval). The mid LLMs default to the fleet's 4096."
+tier = "advanced"
+type = "enum"
+default = "2048"
+default_from_model = "family"
+config = {}
+
+[[settings.options]]
+value = "2048"
+label = "2048 (Engine default)"
+config = { "models.{name}.checkpoint-interval" = 2048 }
+
+[[settings.options]]
+value = "4096"
+label = "4096 (mid-Models fleet)"
+model_families = ["Qwen/Qwen3.8-27B", "meta-models/Muse-Glimmer-30B"]
+model_architectures = ["qwen35", "museglimmer"]
+config = { "models.{name}.checkpoint-interval" = 4096 }
+
+# Tensor-parallel collective wiring (GUIDE §4.7): the Engine's default is
+# exact; the fleet's tp2 runs wht6 (peer access needs large BAR).
+[[settings]]
+id = "tp_wire"
+name = "TP wiring"
+description = "How the tensor-parallel ranks exchange data (models.{name}.tp-wire). Nothing is sent unless you pick a value."
+tier = "advanced"
+type = "enum"
+default = "exact"
+engine_decides = true
+config = {}
+
+[[settings.options]]
+value = "exact"
+label = "exact (Engine default)"
+config = { "models.{name}.tp-wire" = "exact" }
+
+[[settings.options]]
+value = "wht6"
+label = "wht6 (fleet tp2)"
+config = { "models.{name}.tp-wire" = "wht6" }
+
+# Peer access between the cards (GUIDE §4.7): the Engine asks the driver.
+[[settings]]
+id = "p2p"
+name = "Peer-to-peer"
+description = "Whether the cards exchange data directly: auto asks the driver (the Engine's default), on requires peer access, off goes through host memory (models.{name}.p2p)."
+tier = "advanced"
+type = "enum"
+default = "auto"
+engine_decides = true
+config = {}
+
+[[settings.options]]
+value = "auto"
+label = "Ask the driver (Engine default)"
+config = { "models.{name}.p2p" = "auto" }
+
+[[settings.options]]
+value = "on"
+label = "Required"
+config = { "models.{name}.p2p" = "on" }
+
+[[settings.options]]
+value = "off"
+label = "Through host memory"
+config = { "models.{name}.p2p" = "off" }
+
+# The speculative window: upstream's default is fixed (draft N every step);
+# the researched default is adaptive — each sequence's window follows its
+# acceptance and the measured step cost (GUIDE §4.6).
+[[settings]]
+id = "draft_window"
+name = "Draft window"
+description = "How deep the drafts go: fixed drafts the ceiling every step, adaptive follows each sequence's acceptance (models.{name}.draft-window). The researched default is adaptive."
+tier = "advanced"
+type = "enum"
+default = "adaptive"
+config = {}
+
+[[settings.options]]
+value = "fixed"
+label = "Fixed (Engine default)"
+config = { "models.{name}.draft-window" = "fixed" }
+
+[[settings.options]]
+value = "adaptive"
+label = "Adaptive (researched)"
+config = { "models.{name}.draft-window" = "adaptive" }
+
+# Where a Flash-Next Model's experts live (the Designed Offload above). It
+# follows the Model: Flash-Next tiers its experts into a host pool, sized as
+# upstream's serve keys do for two R9700s (24576 MiB, split per rank) or one
+# (43000 MiB, about 49 GiB pinned on a 64 GB Host); everything else stays on
+# the GPUs and says nothing.
+[[settings]]
+id = "placement"
+name = "Expert placement"
+description = "Where the Model's experts live. Follows the Model: only Qwen3.8-Flash-Next tiers them into system RAM."
+tier = "advanced"
+type = "enum"
+default = "gpu"
+default_from_model = "family"
+config = {}
+
+[[settings.options]]
+# The value is the pool size in MiB: the Footprint Estimator prices it
+# (`footprint.ram_settings`); the YAML gets the words from `config`.
+value = "24576"
+label = "Tiered: 24 GiB host pool (two cards)"
+model_families = ["Qwen/Qwen3.8-Flash-Next", "orcarouter/Qwen3.8-Flash-Next-Uncensored"]
+model_architectures = ["qwen4exp"]
+config = { "models.{name}.placement" = "expert_tiered", "models.{name}.host-pool-mib" = 24576 }
+
+[[settings.options]]
+value = "43000"
+label = "Tiered: 42 GiB host pool (one card)"
+config = { "models.{name}.placement" = "expert_tiered", "models.{name}.host-pool-mib" = 43000 }
+
+[[settings.options]]
+value = "gpu"
+label = "On the GPUs"
+config = {}
+
+# Speculative decoding (GUIDE §4.6): the drafter is always inside the .rad
+# (`draft-model` in the YAML is an error), used by default at its own depth
+# unless `num-speculative-tokens: 0`. So every Drafter kind is `built_in`,
+# and Off must be said. DFlash2 (Qwen3.8-27B) is a DFlash drafter.
+[[speculative_methods]]
+id = "mtp"
+kind = "mtp"
+name = "MTP"
+description = "The Model's own multi-token-prediction head drafts, three tokens deep (upstream's serve keys)."
+needs_drafter = false
+config = { "models.{name}.num-speculative-tokens" = 3 }
+
+[[speculative_methods]]
+id = "dflash"
+kind = "dflash"
+name = "DFlash"
+description = "The DFlash (or DFlash2) drafter inside the .rad drafts at its own operating point."
+needs_drafter = false
+drafter = "built_in"
+config = { "models.{name}.num-speculative-tokens" = "auto" }
+
+[[speculative_methods]]
+id = "dspark"
+kind = "dspark"
+name = "DSpark"
+description = "The DSpark drafter inside the .rad drafts at its own operating point."
+needs_drafter = false
+drafter = "built_in"
+config = { "models.{name}.num-speculative-tokens" = "auto" }
+
+# Prompt lookup: `spec-ngram: K` drafts up to K tokens from earlier text;
+# upstream refuses it for a container that declares a draft head.
+[[speculative_methods]]
+id = "ngram"
+kind = "ngram"
+name = "Prompt lookup (n-gram)"
+description = "Drafts up to five tokens by finding the latest earlier occurrence of the last few tokens. No drafter needed."
+needs_drafter = false
+only_without_built_in_drafter = true
+config = { "models.{name}.spec-ngram" = 5 }
+
+[speculative_off]
+config = { "models.{name}.num-speculative-tokens" = 0 }
+
+# Tensor parallel (research/radiance.md "Multi-GPU"): `tp: 1|2|3|4|8`, and
+# upstream's serve keys run nearly every row of its list with `tp: 2` on two
+# R9700s (the Host it targets). Every layer is split, so the Devices must be
+# identical; the context cache is split with it.
+[multi_device]
+supported = true
+
+[[multi_device.split_modes]]
+id = "tensor"
+name = "Tensor parallel"
+description = "Every layer split across the Devices (upstream's `tp`); needs identical Devices."
+device_counts = [2, 3, 4, 8]
+identical_devices = true
+builds = ["rocm"]
+support_level = "beta"
+config = { "models.{name}.tp" = "{device_count}" }
+
+# Designed Offload for Qwen3.8-Flash-Next only (research/radiance.md
+# "Designed Offload"): `placement: expert_tiered` pins `host-pool-mib` of its
+# experts in locked RAM. Every other row of the list is VRAM-only.
+[designed_offload]
+enabled = true
+model_families = ["Qwen/Qwen3.8-Flash-Next", "orcarouter/Qwen3.8-Flash-Next-Uncensored"]
+# Ticket 49: a `.rad` header states its architecture (`arch_id`,
+# abi/rad_format.h line 43; research/radiance-rad-container-architecture.md:
+# `rad-info` prints `architecture  qwen4exp` for Flash-Next,
+# the id docs/ARCHITECTURES.md gives it) — so 41's rule bites:
+# a same-named Model of another arch_id inherits nothing.
+model_architectures = ["qwen4exp"]
+
+[models]
+formats = ["rad"]
+
+# kv_shape: the full-attention layers of each Model (its config.json /
+# text_config on Hugging Face, read 2026-11-25): their KV heads and head
+# size (Gemma 4's global layers: global_head_dim, num_global_key_value_heads).
+# Sliding-window, linear-attention and conv layers keep a fixed-size state
+# and are not counted. Ling-3.0-tiny (MLA) and TranslateGemma (gated config)
+# have none, so their estimate says the context cache isn't counted.
+# Upstream's GUIDE prints 7.32 KiB/token for Flash-Next at i8 where this
+# counts 12 KiB: the estimate errs high until calibrated on a real run.
+#
+# Paired Models: exactly the 14 "Language" rows (26 quants) of
+# https://radiance.stilldeadco.de/models/ (rendered 2026-11-24); image, video,
+# speech and music Models are out of scope (ADR-0003), and copies outside the
+# StillDeadcode / keptn / davetha orgs are not used. A row with a published
+# .rad is `preconverted` and downloads as is; a "Convert" row downloads its
+# checkpoint and runs rad-convert with upstream's recipe (`[conversion]`).
+# Families come from each repo's base_model tag. built_in_speculative is the
+# list's Drafter column: the drafter is inside the .rad. Repos and file names
+# checked against the Hugging Face API 2026-11-25.
+
+[[paired_models]]
+# IQR-V4 experts, int8 trunk; 113 GiB, sized for 1-4 R9700s
+id = "qwen3.8-next-flash-iqr-v4"
+kv_shape = { layers = 12, head_count_kv = 2, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-Flash-Next IQR-V4"
+family = "Qwen/Qwen3.8-Flash-Next"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-next-flash-iqr-v4", path = "qwen3.8-next-flash-iqr-v4.rad", revision = "679c943216e5a33da5f458b5da378586219e874b" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["mtp"]
+
+[[paired_models]]
+id = "qwen3.8-flash-next-uncensored-iqr-v4"
+kv_shape = { layers = 12, head_count_kv = 2, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-Flash-Next abliterated IQR-V4"
+family = "orcarouter/Qwen3.8-Flash-Next-Uncensored"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "davetha/qwen3.8-flash-next-uncensored-iqr-v4", path = "qwen3.8-flash-next-uncensored-iqr-v4.rad", revision = "1f50ed5f6a5f029c598911f28c1f23147dea161c" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["mtp"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq8r-dflash"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ8R + DFlash2"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iq8r-dflash", path = "qwen3.8-27b-iq8r-dflash.rad", revision = "c127a34140e4cbc5c7c1a1925810f323b3f10920" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq2r-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ2R (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq2r-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq2r-l-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ2R-L (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq2r-l-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq3r-s-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ3R-S (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq3r-s-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq3r-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ3R (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq3r-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq3r-l-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ3R-L (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq3r-l-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq4r-s-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ4R-S (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq4r-s-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq4r-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ4R (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq4r-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq4r-l-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ4R-L (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq4r-l-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq5r-s-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ5R-S (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq5r-s-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq5r-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ5R (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq5r-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq6r-s-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ6R-S (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq6r-s-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq6r-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ6R (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq6r-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq6r-l-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ6R-L (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq6r-l-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq7r-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ7R (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq7r-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "qwen3.8-27b-iq8r-v4"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+vision = true
+name = "Qwen3.8-27B IQ8R (IQR-V4)"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.8-27b-iqr-v4", path = "qwen3.8-27b-iq8r-v4.rad", revision = "e5f1b3ef70741d705a64a28b852acf3fcefcead7" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+# vision not stated on the list (the HF repo says image-text-to-text)
+id = "qwen3.6-35b-a3b-iq8r"
+kv_shape = { layers = 10, head_count_kv = 2, key_length = 256, value_length = 256 }
+name = "Qwen3.6-35B-A3B IQ8R"
+family = "Qwen/Qwen3.6-35B-A3B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/qwen3.6-35b-a3b-iq8r", path = "qwen3.6-35b-a3b-iq8r.rad", revision = "38301fafc3e711759dfd207b995cddda874a54b9" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["mtp"]
+
+[[paired_models]]
+id = "minicpm5-2b-iq8r"
+kv_shape = { layers = 42, head_count_kv = 2, key_length = 128, value_length = 128 }
+name = "MiniCPM5-2B IQ8R"
+family = "openbmb/MiniCPM5-2B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/minicpm5-2b-iq8r", path = "minicpm5-2b-iq8r.rad", revision = "5fdbcc99560829da68659bf4fa6cbf1f356ccfc1" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dspark"]
+
+[[paired_models]]
+# its FP8 drafter is skipped
+id = "minicpm5-2b-bf16"
+kv_shape = { layers = 42, head_count_kv = 2, key_length = 128, value_length = 128 }
+name = "MiniCPM5-2B BF16"
+family = "openbmb/MiniCPM5-2B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/minicpm5-2b-bf16", path = "minicpm5-2b-bf16.rad", revision = "ef5a0073e182d2a68ea41a4f1725052764a3b888" }
+conversion = { kind = "preconverted" }
+
+[[paired_models]]
+# the list's keptn/gemma4-31b-w4a8 now redirects here
+id = "gemma4-31b-a4"
+kv_shape = { layers = 10, head_count_kv = 4, key_length = 512, value_length = 512 }
+vision = true
+name = "Gemma 4 31B W4A8"
+family = "google/gemma-4-31B-it"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "keptn/gemma4-31b-a4", path = "gemma4-31b-a4.rad", revision = "fb16c36a0d9ee5697d2c3d9556828a468aef99f6" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["mtp"]
+
+[[paired_models]]
+id = "gemma4-31b-w5"
+kv_shape = { layers = 10, head_count_kv = 4, key_length = 512, value_length = 512 }
+vision = true
+name = "Gemma 4 31B INT5"
+family = "google/gemma-4-31B-it"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "keptn/gemma4-31b-w5", path = "gemma4-31b-w5.rad", revision = "24e10603f995d9ebf9491d0d1e99905717035b56" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["mtp"]
+
+[[paired_models]]
+id = "gemma4-31b-i8g"
+kv_shape = { layers = 10, head_count_kv = 4, key_length = 512, value_length = 512 }
+vision = true
+name = "Gemma 4 31B W8A8"
+family = "google/gemma-4-31B-it"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "keptn/gemma4-31b-i8g", path = "gemma4-31b-i8g.rad", revision = "a4badda2cf95de66f93bf19d43536195f4bfcaf4" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["mtp"]
+
+[[paired_models]]
+# the list's ...-w4a8 now redirects here
+id = "gemma4-31b-heretic-ara-a4"
+kv_shape = { layers = 10, head_count_kv = 4, key_length = 512, value_length = 512 }
+vision = true
+name = "Gemma 4 31B heretic-ara W4A8"
+family = "keptn/gemma4-31b-heretic-ara"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "keptn/gemma4-31b-heretic-ara-a4", path = "gemma4-31b-heretic-ara-a4.rad", revision = "a1c9558bcd7a6db3f58634b8472ce4d152cbed16" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["mtp"]
+
+[[paired_models]]
+id = "gemma4-31b-heretic-ara-i8g"
+kv_shape = { layers = 10, head_count_kv = 4, key_length = 512, value_length = 512 }
+vision = true
+name = "Gemma 4 31B heretic-ara W8A8"
+family = "keptn/gemma4-31b-heretic-ara"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "keptn/gemma4-31b-heretic-ara-i8g", path = "gemma4-31b-heretic-ara-i8g.rad", revision = "a7cd3f8ec5dd4c40a5f89a30f4640e87f9b77d67" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["mtp"]
+
+[[paired_models]]
+id = "gemma4-12b-bf16"
+kv_shape = { layers = 8, head_count_kv = 1, key_length = 512, value_length = 512 }
+vision = true
+name = "Gemma 4 12B BF16"
+family = "google/gemma-4-12B-it"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "keptn/gemma4-12b-bf16", path = "gemma4-12b-bf16.rad", revision = "7234893a891e3008e786af4c8d0c1c4b568a5f6b" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["mtp"]
+
+[[paired_models]]
+id = "gemma4-12b-i8g"
+kv_shape = { layers = 8, head_count_kv = 1, key_length = 512, value_length = 512 }
+vision = true
+name = "Gemma 4 12B W8A8"
+family = "google/gemma-4-12B-it"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "keptn/gemma4-12b-i8g", path = "gemma4-12b-i8g.rad", revision = "57aaf8285ba2180c41493cde90ac14c333ba7954" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["mtp"]
+
+[[paired_models]]
+# upstream serves it with override-chat-template gemma3.jinja and /v1/completions
+id = "translategemma-27b-i8"
+name = "TranslateGemma 27B INT8"
+family = "google/translategemma-27b-it"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/translategemma-27b-i8", path = "translategemma-27b-i8.rad", revision = "079645218cc49756446ce570b3d633fdb68b70ef" }
+conversion = { kind = "preconverted" }
+
+[[paired_models]]
+id = "muse-glimmer-30b-iq8r-dflash"
+kv_shape = { layers = 13, head_count_kv = 2, key_length = 128, value_length = 128 }
+vision = true
+name = "Muse Glimmer 30B IQ8R + DFlash"
+family = "meta-models/Muse-Glimmer-30B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/muse-glimmer-30b-iq8r-dflash", path = "muse-glimmer-30b-iq8r-dflash.rad", revision = "84a19f7cd9f9076d170f2f06f2592cdb14e85081" }
+conversion = { kind = "preconverted" }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+# two cards upstream
+id = "flint-iq8r"
+kv_shape = { layers = 14, head_count_kv = 4, key_length = 128, value_length = 128 }
+name = "Recursive Flint IQ8R"
+family = "RecursiveSI/flint"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/flint-iq8r", path = "flint-iq8r.rad", revision = "b7d7a7630f13e781613305f8e96127e22f60ec98" }
+conversion = { kind = "preconverted" }
+
+[[paired_models]]
+id = "ling-3.0-tiny-iq8r"
+name = "Ling-3.0-tiny IQ8R"
+family = "inclusionAI/Ling-3.0-tiny"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "StillDeadcode/ling-3.0-tiny-iq8r", path = "ling-3.0-tiny-iq8r.rad", revision = "d8336d67f269586c3699a1292691c5570c57a471" }
+conversion = { kind = "preconverted" }
+
+[[paired_models]]
+# no recipe upstream
+id = "qwen3.8-flash-next-bf16"
+kv_shape = { layers = 12, head_count_kv = 2, key_length = 256, value_length = 256 }
+name = "Qwen3.8-Flash-Next BF16 (disk-streamed reference)"
+family = "Qwen/Qwen3.8-Flash-Next"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "Qwen/Qwen3.8-Flash-Next", revision = "812d96e10a0dd82b69d749e68693698cf6c36daa" }
+conversion = { kind = "convert", output = "qwen3.8-flash-next-bf16.rad", args = ["--max-ctx", "4096"], output_bytes = 359703511040 }
+
+[[paired_models]]
+id = "qwen3.8-27b-bf16"
+kv_shape = { layers = 16, head_count_kv = 4, key_length = 256, value_length = 256 }
+name = "Qwen3.8-27B BF16"
+family = "Qwen/Qwen3.8-27B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "Qwen/Qwen3.8-27B", revision = "37561816e66b5b9153b1b64c10968c18c1e6f4a0" }
+conversion = { kind = "convert", recipe = "q38-27b-bf16.recipe", output = "qwen3.8-27b-bf16.rad", output_bytes = 53687091200 }
+
+[[paired_models]]
+# no recipe upstream; thinking + tools
+id = "spark-x2.6-4b-bf16"
+kv_shape = { layers = 9, head_count_kv = 4, key_length = 256, value_length = 256 }
+name = "Spark X2.6 4B BF16"
+family = "XHToken/Spark-X2.6-4B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "XHToken/Spark-X2.6-4B", revision = "64ca8f2a295b8ceb2757b9d4749a6558c4759e5b" }
+conversion = { kind = "convert", output = "spark-x2.6-4b-bf16.rad", args = ["--max-ctx", "4096"], output_bytes = 8912057139 }
+
+[[paired_models]]
+# upstream serves it with num-speculative-tokens 0 (its DFlash drafter may be unusable)
+id = "gemma4-31b-dense-q8-df"
+kv_shape = { layers = 10, head_count_kv = 4, key_length = 512, value_length = 512 }
+vision = true
+name = "Gemma 4 31B INT8 + DFlash"
+family = "google/gemma-4-31B-it"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "google/gemma-4-31B-it", revision = "842da3794eaa0b77d5f08bae87a17459d91ff475" }
+conversion = { kind = "convert", recipe = "gemma4-31b-dense-bf16-q8-df.recipe", output = "gemma4-31b-dense-q8-df.rad", args = ["--set", "quantization_config.quant_method=compressed-tensors"], draft_model = { kind = "huggingface", repo = "z-lab/gemma-4-31B-it-DFlash", revision = "eabd648301ce28583cc14757912e5e0f84e152e1" }, output_bytes = 35433480192 }
+built_in_speculative = ["dflash"]
+
+[[paired_models]]
+id = "lfm3-1.7b-iq8r"
+kv_shape = { layers = 6, head_count_kv = 4, key_length = 128, value_length = 128 }
+name = "LFM3-1.7B IQ8R"
+family = "LiquidAI/LFM3-1.7B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "LiquidAI/LFM3-1.7B", revision = "1da06bec6a819da10b54c67e5c90972b46d81871" }
+conversion = { kind = "convert", recipe = "lfm3-1.7b-iq8r.recipe", output = "lfm3-1.7b-iq8r.rad", output_bytes = 2684354560 }
+
+[[paired_models]]
+# no recipe upstream
+id = "lfm3-1.7b-bf16"
+kv_shape = { layers = 6, head_count_kv = 4, key_length = 128, value_length = 128 }
+name = "LFM3-1.7B BF16"
+family = "LiquidAI/LFM3-1.7B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "LiquidAI/LFM3-1.7B", revision = "1da06bec6a819da10b54c67e5c90972b46d81871" }
+conversion = { kind = "convert", output = "lfm3-1.7b-bf16.rad", output_bytes = 4080218931 }
+
+[[paired_models]]
+id = "muse-glimmer-30b-bf16"
+kv_shape = { layers = 13, head_count_kv = 2, key_length = 128, value_length = 128 }
+vision = true
+name = "Muse Glimmer 30B BF16"
+family = "meta-models/Muse-Glimmer-30B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "meta-models/Muse-Glimmer-30B", revision = "1297fd7dfeac4598948a5d15886968435c81c2b7" }
+conversion = { kind = "convert", recipe = "museglimmer-30b-bf16.recipe", output = "muse-glimmer-30b-bf16.rad", output_bytes = 60129542144 }
+
+[[paired_models]]
+id = "muse-glimmer-30b-w4a8"
+kv_shape = { layers = 13, head_count_kv = 2, key_length = 128, value_length = 128 }
+vision = true
+name = "Muse Glimmer 30B W4A8"
+family = "meta-models/Muse-Glimmer-30B"
+format = "rad"
+support_level = "beta"
+source = { kind = "huggingface", repo = "meta-models/Muse-Glimmer-30B", revision = "1297fd7dfeac4598948a5d15886968435c81c2b7" }
+conversion = { kind = "convert", recipe = "museglimmer-30b-w4a8.recipe", output = "muse-glimmer-30b-w4a8.rad", args = ["--set", "quantization_config.quant_method=compressed-tensors"], output_bytes = 17179869184 }
+
+# rad-convert runs from the same image (`--entrypoint rad-convert`); upstream's
+# recipes ship inside it (repo data/recipes/). It needs no GPU.
+[conversion]
+entrypoint = ["rad-convert"]
+args = ["{checkpoint}", "-o", "{output}"]
+recipe_args = ["--recipe", "/opt/radiance/share/radiance/recipes/{recipe}"]
+draft_model_args = ["--draft-model", "{draft_model}"]
+
+# Footprint = the .rad file + the context cache + overhead (user decision on
+# ticket 28: not the list's VRAM column, which is upstream's R9700 setup).
+# The KV pool is elastic (GUIDE): it holds the blocks in use, so one full
+# context is counted, not one per parallel request. Overhead: HIP runtime +
+# the default 160 MiB headroom, a rough 768 MiB until measured on an R9700.
+[footprint]
+# The Flash-Next expert pool reserves system RAM; the placement option
+# values are the pool sizes in MiB (research "Fleet defaults").
+ram_settings = [{ setting = "placement", bytes_per_unit = 1048576 }]
+vram_overhead_bytes = 805306368
+ram_overhead_bytes = 1073741824
+
+[footprint.context_cache]
+scaling = "model_kv"
+cache_type_settings = ["kv_cache_dtype"]
+
+[upstream_check]
+kind = "codeberg_tag"
+reference = "StillDeadcode/radiance"

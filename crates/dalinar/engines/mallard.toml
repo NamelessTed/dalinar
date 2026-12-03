@@ -1,0 +1,653 @@
+# Engine Manifest: Mallard (Obit Research), Obit Mallard 1.0 (9B / 27B) via a
+# self-built `obit_llama.cpp` (branch `mallard`) ROCm image.
+# Schema: crates/dalinar/src/catalog/manifest.rs; guide: docs/dev/engine-manifests.md.
+# Spec: .scratch/mallard-engine/spec.md; ticket: .scratch/mallard-engine/issues/01-mallard-engine-manifest.md.
+#
+# Ticket 01 scope: Engine identity + one ROCm Build, gated to `gfx1200`
+# (the owner's RX 9060 XT) and nothing else — not even the 610M iGPU
+# (`gfx1036`), consistent with the existing llama.cpp ROCm Build's own
+# exclusion of that iGPU.
+#
+# No Vulkan Build (deliberate, not an oversight): Mallard's new ggml ops
+# (`mallard.cu`, `mallard-prefill.cu`, `lightning-indexer.cu`,
+# `gated_delta_net.cu`, `gla.cu`, `dsv4-hc.cu`) live only under
+# `ggml/src/ggml-cuda/` in the `mallard` branch of `obit_llama.cpp`; there is
+# no Vulkan implementation of them to point a Build at (spec, "Solution").
+#
+# Ticket 02 (docs/adr/0014-mallard-one-off-compiled-engine-exception.md):
+# the image is REAL, self-built and self-published — no upstream artifact
+# exists for this fork (checked GHCR + GitHub Releases, neither publish
+# one). Built from `.devops/rocm.Dockerfile`'s `server` target, unmodified,
+# scoped to `gfx1200` only, PLUS `packaging/mallard/0001-hip-rocm-portability.patch`
+# — Mallard's own kernels had never been compiled through HIP before and
+# didn't, as shipped (12 `__shfl*_sync` calls missing HIP's required width
+# arg, one `__ballot_sync` mask-width mismatch, one CUDA-PTX-only helper not
+# guarded out on HIP). See the ADR for the full account; `packaging/mallard/
+# build-and-publish.sh` is the reproducible build+publish script.
+# Verified (not just compiled): `llama-server --list-devices` inside this
+# image correctly reports the owner's RX 9060 XT (16304 MiB) given
+# `/dev/kfd` + every AMD render node + `ROCR_VISIBLE_DEVICES` (the existing
+# ROCm Devices (40) rule). A full model-load test is left to the owner once
+# this ships through a Dalinar update.
+#
+# Ticket 04 (launch args/settings): the entrypoint is confirmed
+# (`/app/llama-server`, this Dockerfile's `server` target; `podman inspect`
+# on the pinned image: `Entrypoint [/app/llama-server]`). Every flag named
+# in `[launch].args` and in the settings below is confirmed present,
+# 2026-12-01, against `podman run --rm <pinned image> --help` of THIS exact
+# pinned image (not mainline llama.cpp's docs) — the fork kept the same
+# server CLI surface as mainline on this commit: `--ctx-size`, `--alias`,
+# `--host`, `--port`, `--offline`, `--no-webui` (`--ui`/`--no-ui` alias),
+# `--metrics`, `--n-gpu-layers` (`--gpu-layers`/`-ngl`), `--parallel`,
+# `--threads`, `--threads-batch`, `--prio`, `--load-mode`, `--lazy-mode`,
+# `--batch-size`, `--ubatch-size`, `--cache-ram`, `--fit`, `--temp`/
+# `--temperature`, `--top-p`, `--top-k`, `--presence-penalty`,
+# `--spec-draft-n-max`, `--n-gpu-layers-draft` (`--spec-draft-ngl`/`-ngld`/
+# `--gpu-layers-draft`) and `--model-draft` (`--spec-draft-model`/`-md`) all
+# read back verbatim. `vram_oom_markers`/`error_markers`: see `[launch]`
+# below — this sandbox has no ROCm device at all (`ggml_cuda_init: failed to
+# initialize ROCm: no ROCm-capable device is detected` on every run here,
+# GPU or not), so a *real* VRAM-exhaustion crash could not be forced; the
+# markers are instead confirmed by reading the exact log-format strings out
+# of the pinned image's own shared libraries (`grep` on `libggml-hip.so` /
+# `libllama.so`), not copied from llama-cpp.toml unverified, and one
+# `error_markers` line comes from an actual triggered crash of this exact
+# image (model-file-not-found). Full account in the ticket's Comments.
+#  - `[footprint]` (ticket 06): `bytes_per_token = 6336` is researched
+#    (GGUF.md, the 9B's measured default); everything else under
+#    `[footprint]` is still a placeholder pending a real run — see its own
+#    comments, including the documented 27B gap.
+schema_version = 1
+
+[engine]
+id = "mallard"
+name = "Mallard"
+description = "Obit Mallard 1.0 (9B / 27B): Qwen3.5/3.8 converted to a 5.2x-smaller KV cache, on AMD RDNA4 through a self-built obit_llama.cpp ROCm image."
+homepage = "https://github.com/ObitDevelopment/obit_llama.cpp"
+support_level = "beta"
+
+[[builds]]
+id = "rocm"
+name = "ROCm (gfx1200)"
+# Pinned to the exact obit_llama.cpp commit this image was built from
+# (ticket 02; ADR-0014). The `mallard` branch moves; this must not — re-pin
+# by re-running packaging/mallard/build-and-publish.sh against a new commit.
+version = "84b3623f1836ec3f1a58fdce261e90e4ba1d9498"
+gpu_stack = "rocm"
+# Only the owner's RX 9060 XT; not the 610M iGPU (gfx1036) or anything else
+# unverified (spec, Implementation Decisions).
+gpu_architectures = ["gfx1200"]
+# Self-built and self-published (ticket 02; ADR-0014) — no upstream image
+# exists. Digest read back from the registry's own Docker Registry v2 API
+# (docker-content-digest header), not podman's local-store digest, which
+# can differ after a push. download_bytes is the sum of this single-arch
+# manifest's own compressed layers (confirmed via the same API, 2026-12-01).
+image = { reference = "ghcr.io/namelessted/obit-mallard-llamacpp:rocm-gfx1200-84b3623f", digest = "sha256:ff56cdc0628ded5a6dce709d305a48978af789ad966f8c8222ef07978f3aedbd", download_bytes = 7594916397 }
+
+[launch]
+api = "openai"
+port = 8080
+# Confirmed against the pinned image's own --help (2026-12-01): same
+# entrypoint/args shape as llama-cpp.toml (--offline: Models only come from
+# the Model Library; --no-webui, --metrics: both still present on this
+# fork's server CLI, unchanged from mainline on this commit). No `--fit off`
+# here (unlike llama-cpp.toml): the `auto_fit` setting below renders `--fit`
+# either way, so nothing needs to default it ahead of the setting.
+args = [
+  "--model", "{model}",
+  "--alias", "{name}",
+  "--host", "0.0.0.0",
+  "--port", "{port}",
+  "--offline",
+  "--no-webui",
+  "--metrics",
+]
+
+# Log wording this fork's OWN pinned image actually prints or carries,
+# confirmed 2026-12-01 two different ways (full account in the ticket's
+# Comments; NOT a real triggered OOM — this sandbox has no ROCm device at
+# all, so VRAM exhaustion itself could not be forced):
+#  - `grep` on the pinned image's own `/app/libllama.so.0.4.0`: the literal
+#    format strings `unable to allocate %s buffer` and `failed to allocate
+#    compute pp buffers` are present verbatim (same source as llama.cpp
+#    upstream's own markers).
+#  - `grep` on `/app/libggml-hip.so`: the ROCm/HIP backend's own allocation
+#    failure uses the literal format string `cudaMalloc failed: %s` (NOT
+#    `hipMalloc failed: ...` — GGML_HIP keeps the CUDA-named log string even
+#    on a HIP build; llama-cpp.toml's own `hipMalloc failed: out of memory`
+#    marker does NOT match this binary's actual wording and is deliberately
+#    dropped here rather than carried over wrong). The runtime-supplied
+#    `%s` (HIP's own `out of memory` error string) is not statically present
+#    in the binary, so only the `cudaMalloc failed` prefix is a marker here,
+#    not the full sentence.
+#  - Vulkan's `ErrorOutOfDeviceMemory` (llama-cpp.toml) is dropped outright:
+#    Mallard has no Vulkan Build (spec, "Solution").
+vram_oom_markers = [
+  "cudaMalloc failed",
+  ["unable to allocate", "buffer"],
+  "failed to allocate compute pp buffers",
+]
+
+# From an ACTUAL triggered crash of this exact pinned image (2026-12-01):
+# `podman run --rm <pinned image> --model /nonexistent/fake.gguf --ctx-size
+# 4096 --host 0.0.0.0 --port 8080` (no GPU needed for this one — it fails
+# before any device allocation). Real log tail:
+#   E llama_model_load: error loading model: llama_model_loader: failed to
+#     load model from /nonexistent/fake.gguf
+#   E cmn  common_init_: failed to load model '/nonexistent/fake.gguf'
+#   E srv    load_model: failed to load model, '/nonexistent/fake.gguf'
+#   E srv  llama_server: exiting due to model loading error
+# This is a genuine crash of THIS image, but only the "model file missing"
+# path (no hardware and no real Model file were available in this sandbox
+# to try an architecture-rejection or real resource-exhaustion crash) —
+# flagged so a human knows an unsupported-GPU or a real OOM crash's wording
+# is still unverified beyond the vram_oom_markers above.
+error_markers = [
+  "exiting due to model loading error",
+  "failed to load model",
+]
+
+[launch.health]
+path = "/health"
+expect_status = 200
+# Mirrors llama-cpp.toml's own 1800s UNVERIFIED against a real load (no
+# ROCm device and no downloaded weights exist in this sandbox to time an
+# actual 27B first load against) — sized generously for the same reason
+# llama-cpp.toml's comment gives: big enough for the biggest Model (27B)
+# the Engine loads. Flagged for a human to recheck once a real run exists.
+startup_timeout_s = 1800
+
+# Live performance for the monitoring dashboard (18), same shape as
+# llama-cpp.toml. Confirmed 2026-12-01 against the pinned image's own
+# `/app/libllama-server-impl.so` (`grep` for the metric name strings): the
+# `llamacpp:` prefix and `predicted_tokens_seconds` / `requests_processing`
+# names are present verbatim, unchanged from mainline on this commit
+# (`--metrics` itself confirmed in `--help`, already in args above).
+[launch.metrics]
+path = "/metrics"
+format = "prometheus"
+tokens_per_second = "llamacpp:predicted_tokens_seconds"
+encode_tokens_per_second = "llamacpp:prompt_tokens_seconds"
+active_requests = "llamacpp:requests_processing"
+
+# Context length: max 262144 confirmed by the schema requirement (spec).
+# DEFAULT DECISION (ticket 04, explicitly flagged as "worth reconsidering"
+# by the spec): defaults to the FULL 262144, not llama-cpp.toml's
+# conservative 32768 house default. Rationale: Mallard's entire reason to
+# exist is a KV cache 5.2x smaller than stock attention (spec, "Problem
+# Statement"), specifically so the full 262144-token context is affordable;
+# GGUF.md's own quickstart command passes no --ctx-size flag at all (i.e.
+# runs at the model's own trained maximum), and the owner's User Story 7
+# says outright "I want the context length to go up to 262,144 ... so I can
+# actually use the long-context benefit." A conservative 32768 default would
+# quietly throw away the one thing this Engine is for. The cost is modest:
+# at this manifest's own `bytes_per_token = 6336` (ticket 06), the context
+# cache at 262144 tokens is ~1.66 GB — well within the 9060 XT's 16 GB even
+# stacked on top of the 9B weights.
+[[settings]]
+id = "context_length"
+name = "Context length"
+description = "Longest conversation the Engine keeps. Defaults to the full 262,144 tokens the small KV cache is designed for (not llama.cpp's conservative house default)."
+tier = "basic"
+type = "integer"
+min = 1024
+max = 262144
+step = 1024
+default = 262144
+unit = "tokens"
+role = "context_length"
+args = ["--ctx-size", "{value}"]
+
+[[settings]]
+id = "parallel"
+name = "Parallel requests"
+description = "How many requests are served at once. They share the context length."
+tier = "basic"
+type = "integer"
+min = 1
+max = 64
+default = 1
+args = ["--parallel", "{value}"]
+# --parallel / -np N (confirmed in --help; upstream default -1 = auto, same
+# flag as llama-cpp.toml).
+
+[[settings]]
+id = "gpu_layers"
+name = "GPU layers"
+description = "How many layers are placed on the GPU. The maximum puts the whole Model in VRAM."
+tier = "advanced"
+type = "integer"
+min = 0
+max = 999
+default = 999
+unit = "layers"
+engine_decides = true
+args = ["--n-gpu-layers", "{value}"]
+# --n-gpu-layers / --gpu-layers / -ngl N: confirmed verbatim in the pinned
+# image's own --help, 2026-12-01 (ticket 04; was a placeholder pending this
+# confirmation since ticket 01). Mallard's non-attention layers are
+# unchanged Qwen3.5/3.8 Gated-DeltaNet layers (spec), so the same knob
+# applies exactly like llama.cpp's.
+
+[[settings]]
+id = "threads"
+name = "CPU threads"
+description = "CPU threads for token generation. The Engine's own default is all cores, so nothing is sent unless you pick a number."
+tier = "advanced"
+type = "integer"
+default = 16
+min = 1
+max = 128
+unit = "threads"
+args = ["--threads", "{value}"]
+engine_decides = true
+# -t, --threads N, default -1 = auto = all cores: confirmed verbatim in
+# --help; same shape as llama-cpp.toml (the desktop Host has 16 cores).
+
+[[settings]]
+id = "threads_batch"
+name = "Batch threads"
+description = "CPU threads for the batch (prompt) phase. The Engine's own default is to use the same count as generation, so nothing is sent unless you pick a number."
+tier = "advanced"
+type = "integer"
+default = 16
+min = 1
+max = 128
+unit = "threads"
+args = ["--threads-batch", "{value}"]
+engine_decides = true
+# -tb, --threads-batch N, default = --threads: confirmed verbatim in --help.
+
+[[settings]]
+id = "prio"
+name = "CPU priority"
+description = "OS process priority for the inference threads: low, normal, medium, high or realtime."
+tier = "advanced"
+type = "integer"
+default = 0
+min = -1
+max = 3
+step = 1
+args = ["--prio", "{value}"]
+# --prio N: -1 low, 0 normal, 1 medium, 2 high, 3 realtime, default 0:
+# confirmed verbatim in --help.
+
+[[settings]]
+id = "load_mode"
+name = "Load mode"
+description = "How the Model file is read: map pages in and read them lazily (mmap), keep everything in RAM without swapping (mlock), read directly (direct I/O), or load into RAM without mapping (none)."
+tier = "advanced"
+type = "enum"
+default = "auto"
+args = ["--load-mode", "{value}"]
+options = [
+    { value = "auto", label = "Auto" },
+    { value = "none", label = "None" },
+    { value = "mmap", label = "Map" },
+    { value = "mlock", label = "Lock" },
+    { value = "mmap+mlock", label = "Map and lock" },
+    { value = "dio", label = "Direct I/O" },
+]
+# -lm, --load-mode MODE: auto/none/mmap/mlock/mmap+mlock/dio, default auto —
+# confirmed verbatim in --help, identical option set to llama-cpp.toml's.
+
+[[settings]]
+id = "lazy_mode"
+name = "Lazy loading"
+description = "Read very large tensors (like per-layer embeddings) from the disk on demand instead of reading them all at startup. On requires a mapped load (Auto or Map); Auto turns it on for tensors larger than 4 GiB, which is the Engine's own default."
+tier = "advanced"
+type = "enum"
+default = "auto"
+args = ["--lazy-mode", "{value}"]
+options = [
+    { value = "on", label = "On" },
+    { value = "auto", label = "Auto" },
+    { value = "off", label = "Off" },
+]
+# -lzm, --lazy-mode MODE: on/auto/off, default auto, requires mmap for "on" —
+# confirmed verbatim in --help, identical option set to llama-cpp.toml's.
+
+[[settings]]
+id = "spec_draft_n_max"
+name = "Speculative draft length"
+description = "How many tokens speculative decoding drafts at a time before verification. Mallard's own measured sweet spot for the 9B's MTP head is 2, not llama.cpp's generic 3."
+tier = "advanced"
+type = "integer"
+default = 2
+min = 1
+max = 64
+unit = "tokens"
+args = ["--spec-draft-n-max", "{value}"]
+# --spec-draft-n-max N, upstream default 3: confirmed verbatim in --help.
+# Default overridden to 2 per the spec's Implementation Decisions (the 9B
+# model card's own measured sweet spot for MTP), sourced from GGUF.md, not
+# independently re-measured in this sandbox (no GPU/model to run it).
+
+# Sampling defaults below come from the model's own generation_config.json
+# and GGUF.md's quickstart ("--temp 1.0 --top-p 0.95 --top-k 20
+# --presence-penalty 1.5"), NOT llama.cpp's generic defaults (spec,
+# Implementation Decisions) — and unlike llama-cpp.toml's own sampling
+# settings, these do NOT set `engine_decides = true`: the whole point (User
+# Story 6) is that a fresh Launch Profile already sends Mallard's own
+# recommended values rather than silently falling back to llama.cpp's
+# generic ones, so the default here is always rendered as a real argument.
+# min_p/repeat_penalty/frequency_penalty are intentionally not added: the
+# spec's Implementation Decisions and this ticket's own acceptance criteria
+# name only temperature/top_p/top_k/presence_penalty/spec_draft_n_max as
+# needing a Mallard-specific default; left to a later ticket if ever needed.
+[[settings]]
+id = "temperature"
+name = "Temperature"
+description = "Sampling temperature: lower is more deterministic, higher more varied. Mallard's own recommended default (generation_config.json / GGUF.md), not llama.cpp's generic 0.80."
+tier = "advanced"
+type = "float"
+default = 1.0
+min = 0.0
+max = 5.0
+step = 0.05
+args = ["--temperature", "{value}"]
+# --temp / --temperature N, upstream default 0.80: confirmed verbatim in
+# --help. Overridden to 1.0 per the spec.
+
+[[settings]]
+id = "top_p"
+name = "Nucleus sampling"
+description = "Keep only the smallest set of tokens whose probabilities sum to this value. 1.0 disables the cut. Mallard's own recommended default (generation_config.json / GGUF.md) happens to match llama.cpp's generic one."
+tier = "advanced"
+type = "float"
+default = 0.95
+min = 0.0
+max = 1.0
+step = 0.01
+args = ["--top-p", "{value}"]
+# --top-p N, upstream default 0.95, 1.0 = disabled: confirmed verbatim in
+# --help. Mallard's own recommended value is the same number, by
+# coincidence (spec).
+
+[[settings]]
+id = "top_k"
+name = "Top-K sampling"
+description = "Keep only the K most likely next tokens. 0 disables the cut. Mallard's own recommended default (generation_config.json / GGUF.md), not llama.cpp's generic 40."
+tier = "advanced"
+type = "integer"
+default = 20
+min = 0
+max = 4096
+unit = "tokens"
+args = ["--top-k", "{value}"]
+# --top-k N, upstream default 40, 0 = disabled: confirmed verbatim in
+# --help. Overridden to 20 per the spec.
+
+[[settings]]
+id = "presence_penalty"
+name = "Presence penalty"
+description = "Penalty for mentioning a token at all again: negative encourages repeats, positive discourages them. Mallard's own recommended default (generation_config.json / GGUF.md), not llama.cpp's generic 0.0."
+tier = "advanced"
+type = "float"
+default = 1.5
+min = -2.0
+max = 2.0
+step = 0.05
+args = ["--presence-penalty", "{value}"]
+# --presence-penalty N, upstream default 0.00: confirmed verbatim in --help.
+# Overridden to 1.5 per the spec.
+
+[[settings]]
+id = "batch_size"
+name = "Batch size"
+description = "Logical batch size for prompt processing."
+tier = "advanced"
+type = "integer"
+min = 32
+max = 16384
+default = 2048
+unit = "tokens"
+args = ["--batch-size", "{value}"]
+# -b, --batch-size N, default 2048: confirmed verbatim in --help; same
+# default as llama-cpp.toml (no Mallard-specific guidance to override it).
+
+[[settings]]
+id = "ubatch_size"
+name = "Micro-batch size"
+description = "Physical batch size. Larger values speed up prompt processing but grow the compute buffer."
+tier = "advanced"
+type = "integer"
+min = 32
+max = 8192
+default = 512
+unit = "tokens"
+args = ["--ubatch-size", "{value}"]
+# -ub, --ubatch-size N, default 512: confirmed verbatim in --help.
+
+[[settings]]
+id = "cache_ram"
+name = "Host prompt cache"
+description = "System RAM used to cache prompts between requests. 0 turns it off."
+tier = "advanced"
+type = "integer"
+min = 0
+max = 1048576
+default = 8192
+unit = "MiB"
+args = ["--cache-ram", "{value}"]
+# -cram, --cache-ram N, default 8192 MiB: confirmed verbatim in --help.
+
+[[settings]]
+id = "auto_fit"
+name = "Auto-fit to memory"
+description = "Let the Engine shrink unset values (context, GPU layers) so the Model fits. Makes memory use harder to predict."
+tier = "advanced"
+type = "toggle"
+default = false
+args = ["--fit", "on"]
+args_off = ["--fit", "off"]
+# -fit, --fit [on|off], upstream default 'on': confirmed verbatim in --help.
+# Dalinar's own default stays false/off (same reasoning as llama-cpp.toml:
+# keeps memory use predictable for the Footprint Estimate), rendered
+# explicitly either way so the Engine's own on-by-default doesn't silently
+# win when the user hasn't touched this setting.
+
+[multi_device]
+supported = false
+
+[designed_offload]
+enabled = false
+
+[vision]
+supported = false
+
+[models]
+formats = ["gguf"]
+
+# Paired Models (ticket 03): Obit Mallard 1.0 GGUF quants, one Model Family
+# per repo (9B / 27B) since they are different Models, not quants of the
+# same checkpoint. `architecture = "mallard"` is stated explicitly on every
+# entry of both Families (41's identity rule): a same-named re-upload under
+# another org must not silently inherit these defaults, and `mallard` is a
+# brand-new architecture id this manifest alone introduces.
+#
+# Both repos also carry the full bf16 safetensors weights, the reference
+# PyTorch implementation and other large files alongside the GGUF quants
+# (the 9B repo is ~86 GB total; the 27B's is larger) — `source.path` always
+# names exactly one `.gguf` file, so Dalinar's `huggingface` source only
+# ever fetches that one file, never the whole repository (paired.rs already
+# gives every Engine this guarantee; EC-01's per-file verification applies
+# the same way: the downloaded bytes are checked against the file's own
+# published sha256, re-read from the repo at download time).
+#
+# One quant per Paired Model entry (not one entry with a quant-choice enum):
+# follows unsloth.toml's own shape for a multi-quant GGUF repo (see e.g. its
+# Inkling 2 Mini `UD-Q4_K_XL` / `UD-Q3_K_XL` entries) — ticket 03's naming
+# decision, recorded in this ticket's Comments.
+#
+# UD-Q4_K_XL is each model card's own "recommended" pick. The 27B's
+# UD-Q3_K_XL is pinned in addition and labelled for the 16 GB card it
+# actually fits (spec/ticket 03): UD-Q4_K_XL is 17.39 GB of weights alone
+# (~20.7 GB with the full-context cache — too big for a 16 GB 9060 XT),
+# while UD-Q3_K_XL is 12.91 GB (+ the 27B's ~3.32 GB full-context cache,
+# ~16.2 GB total) — the owner's source Reddit post's own pick for that card.
+# No revision is pinned, same as unsloth.toml's single-quant GGUF entries:
+# verification is always against whatever `main` currently serves, read at
+# download time, so a later re-upload under the same path is still caught
+# if the checksum changes. Confirmed read-only 2026-12-01, HEAD + the
+# repos' own SHA256SUMS (matches the resolve redirect's `x-linked-etag` /
+# `x-linked-size` for the same path), against the then-current `main`:
+#   9B  @ 17d5d10156ff3af3ae0d4a1cf07dce7d0e75d16f:
+#     Obit-Mallard-1.0-9B-UD-Q4_K_XL.gguf   5,899,513,344 B
+#       sha256 b9fde5f8aa29325fba29b5998b0ce1885ee97503ed36e005f21000b71bb5e48e
+#   27B @ 6fc58d525e057176be16190f7e573db60bca8172:
+#     Obit-Mallard-1.0-27B-UD-Q4_K_XL.gguf 17,393,645,216 B
+#       sha256 08e5833f64becc3808d54e009d9f7cb50c13f347989c0594e282e931011e1c15
+#     Obit-Mallard-1.0-27B-UD-Q3_K_XL.gguf 12,906,845,856 B
+#       sha256 f67b8a9527ae23026708472e1c342db09cd4333ab39eaeb15e6569635cc3b3f3
+[[paired_models]]
+id = "obit-mallard-1-0-9b-ud-q4-k-xl"
+name = "Obit Mallard 1.0 9B UD-Q4_K_XL"
+family = "obitresearch/Obit-Mallard-1.0-9B"
+architecture = "mallard"
+format = "gguf"
+support_level = "beta"
+source = { kind = "huggingface", repo = "obitresearch/Obit-Mallard-1.0-9B", path = "Obit-Mallard-1.0-9B-UD-Q4_K_XL.gguf" }
+# MTP draft head (ticket 05): Qwen3.5-9B's own multi-token-prediction head,
+# unchanged, shipped as its own GGUF in the same repo (not folded into the
+# quant above) — the "a Drafter the Model's file carries is own PairedFile"
+# shape (field shape confirmed against unsloth.toml's Inkling 2 Mini
+# `drafters` entries, the only existing example of this field in the
+# catalog). `speculative_method` names this manifest's `draft-mtp`
+# [[speculative_methods]] entry below. No sha256 is pinned inline, same as
+# every other Paired Model/Drafter in this manifest: `source.kind =
+# "huggingface"` verifies against the repo's own published hash at download
+# time (paired.rs, EC-01). Confirmed read-only 2026-12-01 against the same
+# commit as the 9B quant above (17d5d10156ff3af3ae0d4a1cf07dce7d0e75d16f),
+# the repo's own SHA256SUMS and the resolve redirect's `x-linked-size` /
+# `x-linked-etag` for the same path:
+#   mtp-Qwen3.5-9B-Q8_0.gguf   2,430,894,944 B
+#     sha256 1e29191b4aee1b0a6feb16354b67db1bd3b97e50d1e399d63e083ee35c430ca1
+drafters = [
+  { id = "mtp-qwen3-5-9b-q8-0", name = "Qwen3.5-9B MTP head Q8_0", speculative_method = "draft-mtp", source = { kind = "huggingface", repo = "obitresearch/Obit-Mallard-1.0-9B", path = "mtp-Qwen3.5-9B-Q8_0.gguf" } },
+]
+
+[[paired_models]]
+id = "obit-mallard-1-0-27b-ud-q4-k-xl"
+name = "Obit Mallard 1.0 27B UD-Q4_K_XL"
+family = "obitresearch/Obit-Mallard-1.0-27B"
+architecture = "mallard"
+format = "gguf"
+support_level = "beta"
+source = { kind = "huggingface", repo = "obitresearch/Obit-Mallard-1.0-27B", path = "Obit-Mallard-1.0-27B-UD-Q4_K_XL.gguf" }
+
+# Pinned per ticket 03: the quant that actually fits the owner's 16 GB
+# RX 9060 XT; the name says so, so it isn't buried behind the generic list.
+[[paired_models]]
+id = "obit-mallard-1-0-27b-ud-q3-k-xl"
+name = "Obit Mallard 1.0 27B UD-Q3_K_XL (fits a 16 GB card)"
+family = "obitresearch/Obit-Mallard-1.0-27B"
+architecture = "mallard"
+format = "gguf"
+support_level = "beta"
+source = { kind = "huggingface", repo = "obitresearch/Obit-Mallard-1.0-27B", path = "Obit-Mallard-1.0-27B-UD-Q3_K_XL.gguf" }
+
+# Ticket 06: the context-cache constant below is researched (GGUF.md,
+# measured). Everything else here is still an explicit placeholder pending
+# a real run on the 9060 XT (ticket 02's image doesn't exist yet) — see
+# "Follow-up, not this ticket" on ticket 06 and ticket 01's unticked
+# footprint criterion.
+[footprint]
+# PLACEHOLDER: reusing llama-cpp.toml's own `vram_overhead_bytes` /
+# `ram_overhead_bytes` as a starting guess (same backend/driver/runtime
+# shape — both are llama.cpp-family servers), NOT researched against a
+# real Mallard run. Calibrate once ticket 02's image actually starts
+# (follow-up, out of scope for this ticket).
+vram_overhead_bytes = 268435456
+ram_overhead_bytes = 536870912
+unsourced = [
+  "vram_overhead_bytes/ram_overhead_bytes (copied from llama-cpp.toml as a placeholder guess, not measured on Mallard; follow-up once ticket 02's image runs)",
+  "the compute buffer (base_bytes alone, no terms: llama.cpp's own per-ubatch/per-context terms need settings — ubatch_size, flash_attention — ticket 04 hasn't added for Mallard yet, and flash attention is explicitly dropped for Mallard per the spec, so llama.cpp's exact formula wouldn't even apply unmodified)",
+  "the 27B Family's context cache is NOT accurate at this bytes_per_token: the schema's `context_cache` is one constant for the whole Engine manifest, but GGUF.md documents a materially different per-token cost for the 27B (~12665 B/token, implied by the model card's own 3.32 GB at 262144 tokens) vs the 9B's 6336 B/token used below — see the comment on `bytes_per_token`",
+]
+# `-ngl` / GPU-layers placeholder setting above; mirrors llama-cpp.toml's own
+# host/output tensor names because Mallard's non-attention layers are
+# unchanged Qwen3.5/3.8 (Gated-DeltaNet), per the spec's Implementation
+# Decisions. Sized from the Model's own GGUF tensor index, same as
+# llama.cpp.
+gpu_layers_setting = "gpu_layers"
+host_tensors = ["token_embd.weight"]
+output_tensors = ["output.weight"]
+
+# PLACEHOLDER: llama.cpp's own compute-buffer base (`graph scratch`); no
+# `terms` (see `unsourced` above for why). Calibrate once a real run exists.
+[footprint.compute_buffer]
+base_bytes = 134217728
+
+[footprint.context_cache]
+# `bytes_per_token = 6336` is GGUF.md's measured default for the 9B: 4-bit
+# latent + 4-bit rope keys + fp32 key-norm scales + 8-bit indexer keys
+# (ticket 06). No `cache_type_settings`: the cache format is fixed by the
+# model (MLA latent + DSA sparse top-k), nothing user-facing scales it —
+# same reasoning as ticket 04's dropped `cache_type_k`/`cache_type_v`.
+#
+# KNOWN GAP, documented rather than guessed: the schema's `bytes_per_token`
+# is a single constant for the whole manifest, but it is NOT the same for
+# both Mallard sizes. The spec's own numbers imply ~12665 B/token for the
+# 27B (3.32 GB at the full 262144-token context => 3.32e9 / 262144 ≈
+# 12665), roughly double the 9B's 6336 — consistent with the 27B's larger
+# latent rank. There is no per-Family override in `[footprint.context_cache]`
+# (one constant, see docs/dev/engine-manifests.md "The footprint model"),
+# so this manifest is accurate for the 9B Family and UNDERESTIMATES the
+# 27B's context cache by roughly half. Flagged in `unsourced` above so
+# `estimate_incomplete`-reading humans see it, and left as a follow-up
+# (needs either a schema change for a per-Family constant, or two Engine
+# ids) rather than silently averaging or guessing a shared number.
+scaling = "fixed_per_token"
+bytes_per_token = 6336
+
+# Speculative decoding (MTP, 9B only; ticket 05; spec "Implementation
+# Decisions"). `SpeculativeKind::default_drafter` makes `mtp`'s own default
+# `drafter = "built_in"` (the Model's file holds its MTP head — Radiance's
+# `[[speculative_methods]]` `mtp` entry and vLLM's own `mtp` entry both rely
+# on that default because their MTP heads are folded into the main
+# checkpoint). Mallard's MTP head instead ships as `mtp-Qwen3.5-9B-Q8_0.gguf`,
+# its own separate GGUF file in the 9B repo (paired above as a `drafters`
+# entry on the UD-Q4_K_XL Paired Model) — so this entry explicitly
+# overrides the kind's default to `drafter = "separate"` with
+# `needs_drafter = true`, deviating from the schema's own stated default
+# for this kind (docs/dev/engine-manifests.md, "Speculative Methods and
+# Drafters": "`drafter` defaults from `kind`: ... `built_in` for MTP").
+#
+# `model_families` names only the 9B Family (`obitresearch/Obit-Mallard-
+# 1.0-9B`), restating `model_architectures = ["mallard"]` per 41's identity
+# rule — the 27B Family has no MTP head and no Drafter exists for it (spec,
+# "Solution" / "Implementation Decisions"), so it must never be offered
+# this Method. `POST /api/speculative-options` and Profile save both
+# enforce this through the Family-match check in
+# `compatibility/speculative.rs::method_reasons` (not a crash): a 27B
+# Profile either never sees `draft-mtp` in its options, or — if a stale
+# client still tries to save one — is refused with the existing
+# `drafter_not_found`/`drafter_unsuitable` codes.
+#
+# `id` and `args` mirror llama-cpp.toml's own `draft-mtp` entry (same
+# obit_llama.cpp lineage: `--spec-type draft-mtp`). `drafter_args` adds
+# `--model-draft {drafter}` and the draft-GPU-layers flag: GGUF.md's own
+# quickstart only shows the short form `-ngld 99`. Ticket 04 re-confirmed
+# both long forms directly against THIS pinned image's own `--help`
+# (2026-12-01, superseding the "not yet confirmed" note this comment used
+# to carry from ticket 01, back when no image existed yet): `--spec-type`
+# lists `draft-mtp` as one of its accepted values; `--spec-draft-ngl, -ngld,
+# --gpu-layers-draft, --n-gpu-layers-draft N` and `--spec-draft-model, -md,
+# --model-draft FNAME` both read back verbatim.
+[[speculative_methods]]
+id = "draft-mtp"
+kind = "mtp"
+name = "MTP"
+description = "Qwen3.5-9B's own multi-token-prediction head, as a separate drafter GGUF (1.3-1.7x faster generation, per the model card)."
+needs_drafter = true
+drafter = "separate"
+support_level = "beta"
+model_families = ["obitresearch/Obit-Mallard-1.0-9B"]
+model_architectures = ["mallard"]
+args = ["--spec-type", "draft-mtp"]
+drafter_args = ["--model-draft", "{drafter}", "--n-gpu-layers-draft", "99"]
+
+[upstream_check]
+kind = "github_tag"
+reference = "ObitDevelopment/obit_llama.cpp"

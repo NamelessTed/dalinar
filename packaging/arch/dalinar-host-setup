@@ -1,0 +1,315 @@
+#!/bin/bash
+# dalinar-host-setup: the one privileged step of Dalinar's Host Checks
+# (first-run wizard, ticket 22; Network Access through the firewall, ticket
+# 39; ADR-0009). Installed as /usr/lib/dalinar/dalinar-host-setup.
+#
+# The Dalinar service runs it as
+#     pkexec /usr/lib/dalinar/dalinar-host-setup ACTION...
+# with every fix the user chose, so there is exactly one system
+# authentication prompt (polkit's, never Dalinar's). It only ever does this:
+#
+#     add-group video|render      usermod -aG <group> <user>   (PKEXEC_UID's account)
+#     enable-linger               loginctl enable-linger <user>
+#     install-podman              pacman -S --needed --noconfirm podman
+#     open-port FIREWALL PORT     let TCP PORT in from private LAN ranges only
+#     close-port FIREWALL PORT    take that rule out again
+#
+# FIREWALL is nftables, firewalld or ufw; PORT is 1-65535. The private
+# ranges are 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fe80::/10 and
+# fc00::/7. ufw: `ufw allow from <range> to any port PORT proto tcp
+# comment 'dalinar network access'`; close repeats the same comment (ufw
+# matches a rule to delete by its full tuple, comment included, so
+# dropping it would silently leave the rule in place) and then checks
+# `ufw status numbered` to make sure nothing with that comment is left
+# for PORT, failing loudly instead of leaving the port open if it is.
+# firewalld: a permanent rich rule per range, then a reload. nftables: a
+# block between `# dalinar begin` and `# dalinar end` lines in chain input of
+# /etc/nftables.conf (before its first reject/drop rule, else at its end).
+# The edited file is checked with `nft -c -f` before it replaces the old one
+# (kept as /etc/nftables.conf.dalinar-backup), then loaded if
+# nftables.service runs. Opening again replaces the block; closing removes
+# it, giving back the file as it was.
+#
+# Every argument is checked before anything is changed. Exit 2: refused
+# (bad arguments, not run through pkexec); anything else: a command failed.
+#
+# DALINAR_HOST_SETUP_DRY_RUN=1 prints the commands instead of running them
+# (tests). In a dry run only, DALINAR_HOST_SETUP_ETC stands in for /etc and
+# DALINAR_HOST_SETUP_NFT for nft: then the nftables edit really happens, on
+# that copy. pkexec clears the environment, so none of these can be set
+# through pkexec.
+set -euo pipefail
+PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+
+die() {
+    echo "dalinar-host-setup: $*" >&2
+    exit 2
+}
+
+fail() {
+    echo "dalinar-host-setup: $*" >&2
+    exit 1
+}
+
+dry_run=${DALINAR_HOST_SETUP_DRY_RUN:-}
+etc=/etc
+nft=/usr/bin/nft
+if [[ -n $dry_run ]]; then
+    etc=${DALINAR_HOST_SETUP_ETC:-/etc}
+    nft=${DALINAR_HOST_SETUP_NFT:-/usr/bin/nft}
+fi
+
+[[ ${PKEXEC_UID:-} =~ ^[0-9]+$ ]] || die "run me through pkexec (PKEXEC_UID is not set)"
+[[ $PKEXEC_UID != 0 ]] || die "refusing to change root's own account"
+[[ -n $dry_run || $EUID == 0 ]] || die "must run as root (through pkexec)"
+user=$(getent passwd "$PKEXEC_UID" | cut -d: -f1)
+[[ -n $user ]] || die "no account has uid $PKEXEC_UID"
+(($# > 0)) || die "nothing to do (actions: add-group video|render, enable-linger, install-podman, open-port FIREWALL PORT, close-port FIREWALL PORT)"
+
+PRIVATE_V4=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16)
+PRIVATE_V6=(fe80::/10 fc00::/7)
+COMMENT="dalinar network access"
+
+# Print (dry run) or run one command. Printed words with spaces or quotes
+# are single-quoted, so the line reads like the command it stands for.
+run() {
+    if [[ -n $dry_run ]]; then
+        local out=() a
+        for a in "$@"; do
+            if [[ $a == *[[:space:]\"]* ]]; then out+=("'$a'"); else out+=("$a"); fi
+        done
+        printf '%s\n' "${out[*]}"
+    else
+        echo "dalinar-host-setup: $*" >&2
+        "$@"
+    fi
+}
+
+# ---- firewalls -------------------------------------------------------------
+
+ufw_ranges() {
+    printf '%s\n' "${PRIVATE_V4[@]}"
+    # ufw refuses IPv6 addresses while its IPv6 support is off.
+    if ! grep -qs '^IPV6=no' "$etc/default/ufw"; then
+        printf '%s\n' "${PRIVATE_V6[@]}"
+    fi
+}
+
+ufw_port() { # open|close PORT
+    local r
+    for r in $(ufw_ranges); do
+        if [[ $1 == open ]]; then
+            run ufw allow from "$r" to any port "$2" proto tcp comment "$COMMENT"
+        else
+            # ufw's delete matches a rule's full tuple, comment included:
+            # repeating the open command's comment here is what makes the
+            # delete actually match the rule it wrote (without it, the
+            # comment-bearing allow rule silently survives).
+            run ufw delete allow from "$r" to any port "$2" proto tcp comment "$COMMENT"
+        fi
+    done
+    if [[ $1 == close ]]; then
+        ufw_verify_closed "$2"
+    fi
+}
+
+# After closing, make sure nothing with Dalinar's comment is still
+# listed for PORT: a close that silently failed to match a rule is a
+# security-relevant bug (ticket 39's own implementer flagged exactly
+# this), so this fails loudly instead of leaving the port open.
+ufw_verify_closed() { # PORT
+    if [[ -n $dry_run ]]; then
+        printf '%s\n' "ufw status numbered | grep -F '$COMMENT' | grep -F '$1/tcp'  # must print nothing"
+        return
+    fi
+    local leftover
+    leftover=$(ufw status numbered | grep -F "$COMMENT" | grep -F "$1/tcp" || true)
+    if [[ -n $leftover ]]; then
+        fail "ufw still lists a rule for port $1 with the '$COMMENT' comment after close-port (it should have been removed):"$'\n'"$leftover"
+    fi
+}
+
+firewalld_port() { # open|close PORT
+    local r verb=--add-rich-rule
+    [[ $1 == open ]] || verb=--remove-rich-rule
+    for r in "${PRIVATE_V4[@]}"; do
+        run firewall-cmd --permanent "$verb=rule family=\"ipv4\" source address=\"$r\" port port=\"$2\" protocol=\"tcp\" accept"
+    done
+    for r in "${PRIVATE_V6[@]}"; do
+        run firewall-cmd --permanent "$verb=rule family=\"ipv6\" source address=\"$r\" port port=\"$2\" protocol=\"tcp\" accept"
+    done
+    run firewall-cmd --reload
+}
+
+# Print CONF without any Dalinar block, plus (open) a new one for PORT in
+# the first input-hook chain of an inet / ip / ip6 table. Exit 3: no such
+# chain; exit 4: a `# dalinar begin` without its end.
+nft_edit() { # open|close PORT CONF
+    awk -v mode="$1" -v port="$2" -v v4="${PRIVATE_V4[*]}" -v v6="${PRIVATE_V6[*]}" -v comment="$COMMENT" '
+    function block(indent,   s) {
+        s = indent "# dalinar begin: Network Access (port " port "); remove with dalinar-host-setup close-port\n"
+        if (family != "ip6") s = s indent "tcp dport " port " ip saddr { " list(v4) " } accept comment \"" comment "\"\n"
+        if (family != "ip") s = s indent "tcp dport " port " ip6 saddr { " list(v6) " } accept comment \"" comment "\"\n"
+        return s indent "# dalinar end\n"
+    }
+    function list(words,   n, a, i, s) {
+        n = split(words, a, " ")
+        for (i = 1; i <= n; i++) s = s (i > 1 ? ", " : "") a[i]
+        return s
+    }
+    # The braces that count: not in a comment or a string.
+    function delta(line,   t, o, c) {
+        t = line
+        gsub(/"[^"]*"/, "", t)
+        sub(/#.*/, "", t)
+        o = gsub(/\{/, "{", t)
+        c = gsub(/\}/, "}", t)
+        return o - c
+    }
+    function indent_of(line) {
+        match(line, /^[[:space:]]*/)
+        return substr(line, 1, RLENGTH)
+    }
+    BEGIN { depth = 0; chain = 0; input = 0; done = 0; skip = 0; family = "ip" }
+    /^[[:space:]]*# dalinar begin/ { skip = 1; next }
+    skip { if ($0 ~ /^[[:space:]]*# dalinar end/) skip = 0; next }
+    {
+        line = $0
+        if (depth == 0 && match(line, /^[[:space:]]*table[[:space:]]+/)) {
+            split(substr(line, RSTART + RLENGTH), w, /[[:space:]]+/)
+            family = (w[1] ~ /^(inet|ip|ip6|arp|bridge|netdev)$/) ? w[1] : "ip"
+        }
+        if (!chain && line ~ /^[[:space:]]*chain[[:space:]]+[^[:space:]]+[[:space:]]*\{/) {
+            chain = 1; input = 0; chain_depth = depth
+        }
+        d = delta(line)
+        if (chain && !done && mode == "open" && family ~ /^(inet|ip|ip6)$/) {
+            if (line ~ /hook[[:space:]]+input/) {
+                input = 1
+            } else if (input && line !~ /^[[:space:]]*(type|policy)[[:space:]]/ &&
+                       line !~ /ct[[:space:]]+state/ &&
+                       line ~ /(^|[[:space:]])(reject|drop)([[:space:]]|;|$)/) {
+                printf "%s", block(indent_of(line))
+                done = 1
+            } else if (input && depth + d <= chain_depth) {
+                printf "%s", block(indent_of(line) "  ")
+                done = 1
+            }
+        }
+        depth += d
+        if (chain && depth <= chain_depth) chain = 0
+        print line
+    }
+    END {
+        if (skip) exit 4
+        if (mode == "open" && !done) exit 3
+    }
+    ' "$3"
+}
+
+nft_running() {
+    [[ -n $dry_run ]] || systemctl is-active --quiet nftables.service
+}
+
+nftables_port() { # open|close PORT
+    local conf=$etc/nftables.conf backup new rc=0
+    backup=$conf.dalinar-backup
+    if [[ -n $dry_run && $etc == /etc ]]; then
+        # A dry run against the real /etc only says what it would do.
+        printf '%s\n' "edit $conf: $1 port $2 (the # dalinar begin/end block)" \
+            "nft -c -f <the edited copy>" "cp -p $conf $backup" "nft -f $conf"
+        return
+    fi
+    [[ -f $conf ]] || fail "$conf doesn't exist; nothing was changed"
+    new=$(mktemp "$conf.dalinar.XXXXXX")
+    nft_edit "$1" "$2" "$conf" >"$new" || rc=$?
+    if ((rc != 0)); then
+        rm -f "$new"
+        case $rc in
+        3) fail "no chain with \`hook input\` in $conf to add the rule to; it's unchanged (add the rule by hand)" ;;
+        4) fail "$conf has a '# dalinar begin' line without '# dalinar end'; it's unchanged (fix it by hand)" ;;
+        *) fail "couldn't edit $conf (awk exit $rc); it's unchanged" ;;
+        esac
+    fi
+    if cmp -s "$new" "$conf"; then
+        rm -f "$new"
+        echo "dalinar-host-setup: $conf already has what's asked" >&2
+    else
+        if ! "$nft" -c -f "$new" >&2; then
+            rm -f "$new"
+            fail "nft rejects the edited ruleset; $conf is unchanged"
+        fi
+        cp -p "$conf" "$backup"
+        chmod --reference="$conf" "$new"
+        [[ -n $dry_run ]] || chown --reference="$conf" "$new"
+        mv -f "$new" "$conf"
+        echo "dalinar-host-setup: updated $conf (the previous one is $backup)" >&2
+    fi
+    if nft_running; then
+        if ! "$nft" -f "$conf" >&2; then
+            if [[ -f $backup ]]; then
+                cp -p "$backup" "$conf"
+                "$nft" -f "$conf" >&2 || true
+            fi
+            fail "nft couldn't load $conf; put $backup back"
+        fi
+    fi
+}
+
+valid_port() {
+    [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (($1 <= 65535))
+}
+
+# ---- check every action first, then do them --------------------------------
+
+steps=()
+while (($# > 0)); do
+    case $1 in
+    add-group)
+        group=${2:-}
+        case $group in
+        video | render) ;;
+        *) die "add-group: only video or render, not '${group}'" ;;
+        esac
+        getent group "$group" >/dev/null || die "add-group: there is no '$group' group on this system"
+        steps+=("run usermod -aG $group $user")
+        shift 2
+        ;;
+    enable-linger)
+        steps+=("run loginctl enable-linger $user")
+        shift
+        ;;
+    install-podman)
+        steps+=("run pacman -S --needed --noconfirm podman")
+        shift
+        ;;
+    open-port | close-port)
+        verb=${1%-port}
+        firewall=${2:-}
+        port=${3:-}
+        case $firewall in
+        nftables | firewalld | ufw) ;;
+        *) die "$1: the firewall is nftables, firewalld or ufw, not '${firewall}'" ;;
+        esac
+        valid_port "$port" || die "$1: '${port}' isn't a port (1-65535)"
+        if [[ -z $dry_run ]]; then
+            case $firewall in
+            ufw) command -v ufw >/dev/null || die "$1: ufw isn't installed" ;;
+            firewalld) command -v firewall-cmd >/dev/null || die "$1: firewalld isn't installed" ;;
+            nftables) [[ -x $nft ]] || die "$1: nft isn't installed" ;;
+            esac
+        fi
+        steps+=("${firewall}_port $verb $port")
+        shift 3
+        ;;
+    *)
+        die "unknown action '$1'"
+        ;;
+    esac
+done
+
+for s in "${steps[@]}"; do
+    # Words are fixed above: no user input but validated names and numbers.
+    read -r -a words <<<"$s"
+    "${words[@]}"
+done

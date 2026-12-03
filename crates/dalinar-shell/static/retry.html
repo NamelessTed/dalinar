@@ -1,0 +1,54 @@
+<!doctype html>
+<!-- What the not-running page's Retry button loads (ticket 37): the shell
+     keeps asking every 2 s underneath, so this page returns to the
+     readiness page while the reconnect runs. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="refresh" content="2; url=dalinar-shell://localhost/service-down" />
+    <title>Dalinar service: checking again</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --leather-950: #0d1115;
+        --hairline: #2a3441;
+        --parchment-dim: #b3ab9c;
+        --gold-500: #c9a24a;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: var(--leather-950);
+        color: var(--parchment-dim);
+        font: 15px/1.55 "Manrope", "Segoe UI", system-ui, sans-serif;
+      }
+      main { max-width: 480px; text-align: center; }
+      .ring {
+        width: 14px;
+        height: 14px;
+        margin: 0 auto 18px;
+        border: 2px solid var(--hairline);
+        border-top-color: var(--gold-500);
+        border-radius: 999px;
+        animation: spin 1.2s linear infinite;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      a.back { color: var(--gold-500); text-decoration: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="ring"></div>
+      <p>
+        Checking for the Dalinar service again… the window switches to
+        the web UI by itself as soon as the service answers, and the
+        checks from the last page stay worth running while you wait.
+      </p>
+      <p>
+        <a class="back" href="dalinar-shell://localhost/service-down">Back to the checks</a>
+      </p>
+    </main>
+  </body>
+</html>

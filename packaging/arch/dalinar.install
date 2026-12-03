@@ -1,0 +1,102 @@
+# pacman scriptlets for the dalinar package (ADR-0008).
+#
+# Dalinar is a systemd *user* unit. pacman runs as root and has no idea who
+# "the installing user" is, so it never enables anything itself (Arch
+# packages don't enable services). The user enables it once; later the
+# first-run wizard (ticket 22) can do it for them. pacman's own
+# 30-systemd-daemon-reload-user hook reloads every user manager.
+
+# Each user whose systemd user manager is running, one name per line.
+_dalinar_users() {
+    systemctl list-units --type=service --state=active --plain --no-legend \
+        'user@*.service' 2>/dev/null |
+        sed -n 's/^user@\([0-9]\+\)\.service.*/\1/p' |
+        while read -r uid; do
+            getent passwd "$uid" | cut -d: -f1
+        done
+}
+
+# Run `systemctl --user <args> dalinar.service` in every running user manager.
+#
+# This used to be `2>/dev/null || true`: a failure of the cross-session
+# `--machine=` call (environment, D-Bus/polkit session reachability from a
+# root-owned pacman hook — nothing to do with lingering) was invisible, no
+# log line anywhere (self-update-auto-restart ticket 01). Now the command's
+# own stderr is captured and, on failure, logged to the journal instead of
+# discarded, so `journalctl -t dalinar-install` shows exactly what systemctl
+# said. Lookup failures (e.g. `journalctl`/`systemd-cat` themselves missing)
+# fall back to the install transaction's own stderr, which pacman shows the
+# admin directly: either way nothing is thrown away.
+_dalinar_each_user() {
+    local user out
+    for user in $(_dalinar_users); do
+        if ! out=$(systemctl --user --machine="$user@.host" "$@" dalinar.service 2>&1); then
+            if command -v systemd-cat >/dev/null 2>&1; then
+                printf 'dalinar.install: systemctl %s dalinar.service failed for %s: %s\n' \
+                    "$*" "$user" "$out" | systemd-cat -t dalinar-install -p err
+            else
+                printf 'dalinar.install: systemctl %s dalinar.service failed for %s: %s\n' \
+                    "$*" "$user" "$out" >&2
+            fi
+        fi
+    done
+}
+
+post_install() {
+    cat <<'EOF'
+==> Dalinar runs as your user, under your systemd user manager.
+    Once, as that user (not root):
+        loginctl enable-linger                       # start at boot, before any login
+        systemctl --user enable --now dalinar.service
+    Then open http://127.0.0.1:8400/ : the first-run wizard checks the GPU
+    groups and can do the two steps above for you.
+    After a reboot, check with: /usr/share/dalinar/smoke.sh boot
+    The desktop window is "Dalinar" in your applications menu
+    (dalinar-shell); at login it starts in the tray.
+    Engines that pin host memory need unlimited locked memory; the package
+    lifts it for user services, from your next login (or a reboot).
+EOF
+}
+
+post_upgrade() {
+    # Only where it was running: stop (every Instance stops cleanly), then
+    # start the new binary, which brings the autostart Profiles back.
+    #
+    # self-update-auto-restart ticket 01: the *normal* Self-Update path
+    # (approve in the UI -> dalinar-update-helper -> pacman -U) no longer
+    # depends on this hook for the restart. The helper already runs as
+    # root with the exact invoking uid (`PKEXEC_UID`) on hand, so right
+    # after `pacman -U` succeeds it issues the same
+    # `systemctl --user --machine=<invoking user>@.host try-restart
+    # dalinar.service` itself (crates/dalinar-release/src/helper.rs) and
+    # reports the result
+    # on its own output protocol, which the service shows in the
+    # Self-Update log — a root pacman hook crossing back into a user
+    # session has no way to surface a failure to that UI at all. Targeting
+    # the one uid that asked for the update is also more robust than this
+    # hook's `_dalinar_users` (every user with an *active* session, which
+    # may not be the uid that approved the update, or may include users
+    # Self-Update was never asked to touch).
+    #
+    # This hook stays as the fallback for upgrades that don't go through
+    # the helper (`pacman -Syu`, an AUR helper, `install.sh` run by hand):
+    # there the helper never runs, so nothing else would restart the
+    # service. Errors are no longer silently discarded (see
+    # `_dalinar_each_user`'s comment).
+    _dalinar_each_user try-restart
+}
+
+pre_remove() {
+    # Stop it while the unit file still exists: dalinar stops every Instance
+    # and removes their containers before it exits.
+    _dalinar_each_user stop
+    _dalinar_each_user disable --quiet
+}
+
+post_remove() {
+    cat <<'EOF'
+==> Dalinar is stopped and disabled. Your Models, Launch Profiles and
+    settings are kept in ~/.local/share/dalinar (delete it to remove them),
+    and installed Engine images stay in Podman (`podman images`).
+EOF
+}

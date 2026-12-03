@@ -1,0 +1,757 @@
+# Engine Manifest: Unsloth llama.cpp (unslothai fork of ggml-org/llama.cpp).
+# Schema: crates/dalinar/src/catalog/manifest.rs; guide: docs/dev/engine-manifests.md.
+# Researched 2026-11-25 (dalinar-agent-notes/research/llama-cpp.md §Unsloth),
+# gaps closed 2026-11-27 (ec-06): .scratch/engine-catalog/research/unsloth.md.
+# - A fork with different behavior and Models is a separate Engine, not a
+#   Build (GLOSSARY). The fork merges upstream plus ~50 PRs, incl.
+#   Inkling 2 DSpark with both drafter layouts (ggml-org#32218 head
+#   e4b1cb531 plus the 0a9105de4 fused path, unslothai#405), inkling2_loop
+#   loading the earlier looped inkling2 layout (unslothai#395), and
+#   qwen4exp MTP heads that share the target's token_embd and output
+#   (unslothai#240).
+# - Releases are automated "llama.cpp prebuilt" builds named
+#   b<upstream>-mix-<sha>. Pinned to b12776-mix-ef2df21 (2026-11-27,
+#   upstream b12776, fork commit 5a0c0de) — probed read-only on 2026-11-27
+#   via the GitHub release API: it is the newest mix release (it supersedes
+#   b12722-mix-f1c70ea); the sha256 below come from the release's
+#   llama-prebuilt-sha256.json asset. No compiling (ADR-0004): each Build
+#   downloads an upstream release tarball, verifies its sha256, and
+#   extracts the flat directory (RUNPATH $ORIGIN: llama-server, libllama,
+#   libggml-*) into the image.
+# - Flag set of the pinned build, verified in the release source
+#   (llama.cpp-source-b12776-mix-ef2df21.tar.gz, sha256
+#   9c23e123e1c7c61f76cd58915db371273906f078080be61d1ccaa170faae4189 == the
+#   release manifest's, commit 5a0c0de): as of b12776 the fork's flag set is
+#   upstream b12776's — the b12676-era upstream-only gaps (research
+#   §"Fork-vs-upstream flag deltas": --ple/--shard, --tts-*, --ui-agent,
+#   --models-memory-margin, --moe-cache-cpu-share, --allow-unauthenticated-
+#   tools) are merged in, and the old fork-only --defrag-thold is gone.
+#   The fork still adds two VALUES: `--moe-cache-mib auto` (unslothai#251,
+#   https://github.com/unslothai/llama.cpp/pull/251) and `--cache-ram auto`
+#   (unslothai#429, https://github.com/unslothai/llama.cpp/pull/429).
+#   Every flag this manifest declares was checked against that tree.
+# - The rocm-gfx120X tarball bundles its ROCm runtime ("It bundles the ROCm
+#   libraries, so a full ROCm install is not needed",
+#   https://unsloth.ai/docs/models/inkling-2-mini), so a plain glibc
+#   >= 2.34 base runs it. The Vulkan tarball needs the system libvulkan.so.1
+#   plus a Mesa RADV ICD, so the official llama.cpp Vulkan image is the
+#   base. [unverified: not yet run inside a container]
+# - The fork's binary defaults to 127.0.0.1:9931, so args pass host and port
+#   explicitly. `--version` prints "1.0.0-dev (build 12776, commit 5a0c0de…)"
+#   on the pinned build.
+schema_version = 1
+
+[engine]
+id = "unsloth"
+name = "Unsloth llama.cpp"
+description = "The Unsloth fork of llama.cpp. General-purpose GGUF inference with Inkling 2 and its DSpark Drafter, prebuilt for RDNA4 through ROCm and for any AMD GPU through Vulkan."
+homepage = "https://github.com/unslothai/llama.cpp"
+support_level = "beta"
+
+[[builds]]
+id = "vulkan"
+name = "Vulkan"
+version = "b12776-mix-ef2df21"
+gpu_stack = "vulkan"
+# Mesa RADV: any AMD GPU with a Vulkan driver, including integrated ones.
+gpu_architectures = ["any"]
+# Inside the container ggml-vulkan numbers the passed GPUs itself, discrete
+# first (llama-cpp.toml, same fork lineage).
+device_name = "Vulkan{index}"
+# The official llama.cpp Vulkan image ships libvulkan + Mesa RADV, so the
+# fork's 33 MB tarball runs on it as-is. Digest and download_bytes as in
+# llama-cpp.toml (checked 2026-11-24).
+[builds.install]
+base_image = { reference = "ghcr.io/ggml-org/llama.cpp:server-vulkan-b12679", digest = "sha256:5766735f77edf02ca179264e71e18ed1466e9332912e30f88f7a4ccd0dc6d5b6", download_bytes = 309849913 }
+
+[[builds.install.steps]]
+kind = "download"
+url = "https://github.com/unslothai/llama.cpp/releases/download/b12776-mix-ef2df21/app-b12776-mix-ef2df21-linux-x64-vulkan.tar.gz"
+# llama-prebuilt-sha256.json of the b12776-mix-ef2df21 release (2026-11-27).
+sha256 = "4da1294619ba5091c0494ed962544af4598df1510e5e2cc20e013f3d88fc6d56"
+extract_to = "/opt/unsloth"
+
+[[builds]]
+id = "rocm"
+name = "ROCm (RDNA4)"
+version = "b12776-mix-ef2df21"
+gpu_stack = "rocm"
+# The rocm-gfx120X bundle maps to gfx1200 and gfx1201
+# (llama-prebuilt-manifest.json, checked 2026-11-25).
+gpu_architectures = ["gfx1200", "gfx1201"]
+# HIP numbers the passed GPUs in KFD (PCI) order as ROCm0, ROCm1, …
+# (research/podman.md §2).
+device_name = "ROCm{index}"
+# The tarball bundles libamdhip64, the HSA runtime, rocBLAS and hipBLASLt
+# kernels for gfx1200/gfx1201, so a plain Ubuntu base is enough. Digest is
+# the multi-arch index digest of 24.04 on the Docker Hub (the tag's
+# Docker-Content-Digest, read from registry-1.docker.io on 2026-11-26; its
+# linux/amd64 manifest is sha256:9a04f13b…). Dalinar pulls by this digest,
+# so the pin keeps working after the tag moves. download_bytes sums the
+# linux/amd64 layers.
+[builds.install]
+base_image = { reference = "docker.io/library/ubuntu:24.04", digest = "sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b", download_bytes = 29793297 }
+
+[[builds.install.steps]]
+kind = "download"
+url = "https://github.com/unslothai/llama.cpp/releases/download/b12776-mix-ef2df21/app-b12776-mix-ef2df21-linux-x64-rocm-gfx120X.tar.gz"
+# llama-prebuilt-sha256.json of the b12776-mix-ef2df21 release (2026-11-27).
+sha256 = "401a2df03dcb9924ea92e9a3ae1f9b597542cd87d5f97e65530c33fd51123ca2"
+extract_to = "/opt/unsloth"
+# 578 MB tarball on top of the 30 MB base.
+
+[launch]
+api = "openai"
+port = 8080
+# The extracted flat directory is the whole app; RUNPATH is $ORIGIN.
+entrypoint = ["/opt/unsloth/llama-server"]
+# --fit off keeps memory use predictable for the Footprint Estimate (the
+# auto_fit setting turns it back on). --offline: Models only come from the
+# Model Library, never downloaded by the Engine itself.
+args = [
+  "--model", "{model}",
+  "--alias", "{name}",
+  "--host", "0.0.0.0",
+  "--port", "{port}",
+  "--offline",
+  "--no-webui",
+  "--metrics",
+]
+
+# Log wording that means Unsloth's llama.cpp fork ran out of VRAM (research/llama-cpp.md;
+# HIP builds print cudaMalloc as hipMalloc): `unable to allocate ROCm0
+# buffer` / `Vulkan0 buffer`, the Vulkan backend's ErrorOutOfDeviceMemory.
+vram_oom_markers = [
+  "ErrorOutOfDeviceMemory",
+  "cudaMalloc failed: out of memory",
+  "hipMalloc failed: out of memory",
+  "failed to allocate compute pp buffers",
+  ["unable to allocate", "buffer"],
+]
+
+[launch.health]
+path = "/health"
+expect_status = 200
+startup_timeout_s = 1800
+
+[[settings]]
+id = "context_length"
+role = "context_length"
+name = "Context length"
+description = "Tokens of context shared by all parallel requests. Larger contexts need more VRAM for the context cache."
+tier = "basic"
+type = "integer"
+min = 512
+max = 1048576
+step = 256
+default = 32768
+unit = "tokens"
+args = ["--ctx-size", "{value}"]
+
+[[settings]]
+id = "parallel"
+name = "Parallel requests"
+description = "How many requests are served at once. They share the context length."
+tier = "basic"
+type = "integer"
+min = 1
+max = 64
+default = 1
+args = ["--parallel", "{value}"]
+
+[[settings]]
+id = "gpu_layers"
+name = "GPU layers"
+description = "How many layers are placed on the GPU; 999 asks for as many as fit the Engine's own per-layer compute, which is NOT the same as fitting the whole Model. For a Model bigger than VRAM (e.g. Inkling 2 Mini UD-Q4_K_XL, 17.6 GB, on a 16 GB card) this default alone OOMs at load — confirmed on real hardware, 2026-12-01 (`cudaMalloc failed: out of memory` allocating the full buffer). Turn on Auto-fit (below) or lower this manually for such a Model; for Qwen3.8-class MoE use the MoE expert offload plus the expert cache instead (research/unsloth.md, MoE section). Lowering it is a manual trade-off: fewer layers on the GPU means more re-streaming."
+tier = "advanced"
+type = "integer"
+min = 0
+max = 999
+default = 999
+unit = "layers"
+engine_decides = true
+args = ["--n-gpu-layers", "{value}"]
+# engine_decides: llama.cpp's own default (all layers it fits its own
+# per-layer compute into) is NOT the same as "fit the whole Model" —
+# confirmed on real hardware, 2026-12-01: an unconditional `--n-gpu-layers
+# 999` OOMs on a Model bigger than VRAM AND blocks auto_fit/--fit entirely
+# (llama.cpp refuses to shrink a value it sees as explicitly user-set:
+# "n_gpu_layers already set by user to 999, abort"). Rendering this only
+# when the user actually picks a value lets --fit on do its job for the
+# common case (a big Model, auto_fit on, gpu_layers left alone).
+
+[[settings]]
+id = "flash_attention"
+name = "Flash attention"
+description = "Faster attention with a smaller compute buffer. Needed for a quantized V cache."
+tier = "advanced"
+type = "enum"
+default = "auto"
+options = [
+  { value = "auto", label = "Auto" },
+  { value = "on", label = "On" },
+  { value = "off", label = "Off" },
+]
+args = ["--flash-attn", "{value}"]
+
+[[settings]]
+id = "cache_type_k"
+name = "Context cache type (K)"
+description = "Element type of the K half of the context cache. Quantized types use less VRAM at a small quality cost."
+tier = "advanced"
+type = "enum"
+default = "f16"
+options = [
+  { value = "f32", label = "F32", bytes_per_element = 4.0 },
+  { value = "f16", label = "F16", bytes_per_element = 2.0 },
+  { value = "bf16", label = "BF16", bytes_per_element = 2.0 },
+  { value = "q8_0", label = "Q8_0", bytes_per_element = 1.0625 },
+  { value = "q5_1", label = "Q5_1", bytes_per_element = 0.75 },
+  { value = "q5_0", label = "Q5_0", bytes_per_element = 0.6875 },
+  { value = "q4_1", label = "Q4_1", bytes_per_element = 0.625 },
+  { value = "q4_0", label = "Q4_0", bytes_per_element = 0.5625 },
+  { value = "iq4_nl", label = "IQ4_NL", bytes_per_element = 0.5625 },
+]
+args = ["--cache-type-k", "{value}"]
+
+[[settings]]
+id = "cache_type_v"
+name = "Context cache type (V)"
+description = "Element type of the V half of the context cache. Quantized V needs flash attention."
+tier = "advanced"
+type = "enum"
+default = "f16"
+options = [
+  { value = "f32", label = "F32", bytes_per_element = 4.0 },
+  { value = "f16", label = "F16", bytes_per_element = 2.0 },
+  { value = "bf16", label = "BF16", bytes_per_element = 2.0 },
+  { value = "q8_0", label = "Q8_0", bytes_per_element = 1.0625 },
+  { value = "q5_1", label = "Q5_1", bytes_per_element = 0.75 },
+  { value = "q5_0", label = "Q5_0", bytes_per_element = 0.6875 },
+  { value = "q4_1", label = "Q4_1", bytes_per_element = 0.625 },
+  { value = "q4_0", label = "Q4_0", bytes_per_element = 0.5625 },
+  { value = "iq4_nl", label = "IQ4_NL", bytes_per_element = 0.5625 },
+]
+args = ["--cache-type-v", "{value}"]
+
+[[settings]]
+id = "batch_size"
+name = "Batch size"
+description = "Logical batch size for prompt processing."
+tier = "advanced"
+type = "integer"
+min = 32
+max = 16384
+default = 2048
+unit = "tokens"
+args = ["--batch-size", "{value}"]
+
+[[settings]]
+id = "ubatch_size"
+name = "Micro-batch size"
+description = "Physical batch size. Larger values speed up prompt processing but grow the compute buffer."
+tier = "advanced"
+type = "integer"
+min = 32
+max = 8192
+default = 512
+unit = "tokens"
+args = ["--ubatch-size", "{value}"]
+
+[[settings]]
+id = "cache_ram"
+name = "Host prompt cache"
+description = "System RAM used to cache prompts between requests. Auto is the fork's own sizing (unslothai#429: min(8192 MiB, the host RAM left after the Model loads / 4)) — the researched choice for a 64 GB box; 0 turns the cache off."
+tier = "advanced"
+type = "enum"
+default = "8192"
+unit = "MiB"
+args = ["--cache-ram", "{value}"]
+options = [
+  { value = "auto", label = "Auto (the fork sizes it)" },
+  { value = "0", label = "Off" },
+  { value = "2048", label = "2 GiB" },
+  { value = "4096", label = "4 GiB" },
+  { value = "8192", label = "8 GiB" },
+  { value = "16384", label = "16 GiB" },
+  { value = "32768", label = "32 GiB" },
+]
+# The default is numeric (the researched value) so the EC-07 auto sentinel
+# is priced at it in the Footprint Estimate; `--cache-ram auto` is the fork's
+# added value (unslothai#429,
+# https://github.com/unslothai/llama.cpp/pull/429), verified in the pinned
+# arg.cpp: "auto sizes it from host RAM available after the model loads:
+# min(8192, (available - max(2 GiB, total/8)) / 4), 0 below 256 MiB".
+# research/unsloth.md: "`--cache-ram auto` (fork #429) for the host prompt
+# cache on a 64 GB RAM box".
+
+[[settings]]
+id = "moe_experts_cpu"
+name = "MoE experts on CPU"
+description = "Override the MoE expert tensors to CPU and keep only a hot cache of them in VRAM (the MoE expert cache, below). The researched recipe for a MoE Model bigger than the card: keep the attention in the VRAM, the experts in RAM (the unsloth llama.cpp Llama-4 example: -ot \".ffn_.*_exps.=CPU\")."
+tier = "advanced"
+type = "toggle"
+default = false
+args = ["--override-tensor", ".ffn_.*_exps.=CPU"]
+
+[[settings]]
+id = "moe_cache_mib"
+name = "MoE expert cache"
+description = "VRAM reserved to cache the MoE experts kept in CPU RAM (with the expert offload above). Auto is the fork's sizing from the free VRAM after the fit (unslothai#251); 0 turns the cache off. 2048 MiB is the researched starting point for a 16 GB card (as in the llama.cpp manifest); more cache means less expert re-streaming."
+tier = "advanced"
+type = "enum"
+default = "2048"
+unit = "MiB"
+args = ["--moe-cache-mib", "{value}"]
+options = [
+  { value = "auto", label = "Auto (the fork sizes it)" },
+  { value = "0", label = "Off" },
+  { value = "2048", label = "2 GiB" },
+  { value = "4096", label = "4 GiB" },
+  { value = "8192", label = "8 GiB" },
+  { value = "16384", label = "16 GiB" },
+  { value = "32768", label = "32 GiB" },
+]
+# `--moe-cache-mib N|auto` (fork arg.cpp, verified in the pinned tree):
+# "with 'auto', the size is chosen from the free VRAM after the fit … GPU
+# cache size in MiB for the MoE experts kept in the CPU … (default: 0,
+# disabled)". The numeric default is the researched value the Footprint
+# Estimate assumes (the EC-07 auto sentinel prices at it).
+
+[[settings]]
+id = "load_mode"
+name = "Load mode"
+description = "How the Model file is read: map pages in and read them lazily (Map), keep everything in RAM without swapping (Lock), read directly (Direct I/O), or load into RAM without mapping (None). Map is the researched choice for keeping the PLE/Ngram table shard — or a DeepSeek Engram table — on the SSD (research/unsloth.md)."
+tier = "advanced"
+type = "enum"
+default = "auto"
+args = ["--load-mode", "{value}"]
+options = [
+  { value = "auto", label = "Auto" },
+  { value = "none", label = "None" },
+  { value = "mmap", label = "Map" },
+  { value = "mlock", label = "Lock" },
+  { value = "mmap+mlock", label = "Map and lock" },
+  { value = "dio", label = "Direct I/O" },
+]
+# --load-mode auto/none/mmap/mlock/mmap+mlock/dio, default auto (fork
+# arg.cpp, verified in the pinned tree).
+
+[[settings]]
+id = "lazy_mode"
+name = "Lazy loading"
+description = "Read very large tensors (like per-layer embeddings — and the PLE/Ngram lookup table) from the disk on demand instead of reading them all at startup. On requires a mapped load (Auto or Map); Auto turns it on for tensors larger than 4 GiB, which is the Engine's own default. On plus Map is the researched setup for an SSD table (research/unsloth.md)."
+tier = "advanced"
+type = "enum"
+default = "auto"
+args = ["--lazy-mode", "{value}"]
+options = [
+  { value = "on", label = "On" },
+  { value = "auto", label = "Auto" },
+  { value = "off", label = "Off" },
+]
+# --lazy-mode on (requires mmap) / auto (on for tensors > 4 GiB) / off
+# (fork arg.cpp, verified in the pinned tree).
+
+[[settings]]
+id = "ple_table"
+name = "PLE / Engram table"
+description = "Load a standalone per-layer n-gram (PLE) table from the Model's directory instead of the quant's own table shard: one of the Model's engram/ files. With one loaded, llama.cpp ignores the quant's own table shard (research/unsloth.md); Off uses the quant's bundled table. Pairs with the SSD recipe (Load mode Map, Lazy loading On)."
+tier = "advanced"
+type = "enum"
+default = "off"
+args = ["--ple", "{file}"]
+options = [
+  { value = "off", label = "Off (the quant's own table)", args = [] },
+  { value = "engram-bf16", label = "Lossless BF16 (102.4 GB)", file = "engram/Qwen3.8-Flash-Next-engram-BF16.gguf_file" },
+  { value = "engram-q8_0", label = "Q8_0 (54.4 GB)", file = "engram/Qwen3.8-Flash-Next-engram-Q8_0.gguf_file" },
+  { value = "engram-q5_1", label = "Q5_1 (38.4 GB)", file = "engram/Qwen3.8-Flash-Next-engram-Q5_1.gguf_file" },
+  { value = "engram-iq4_nl", label = "IQ4_NL (28.8 GB)", file = "engram/Qwen3.8-Flash-Next-engram-IQ4_NL.gguf_file" },
+]
+# (EC-09) The standalone-table slot: `--ple FNAME,...` (alias `--shard`),
+# b12233+ (ggml-org/llama.cpp#31185), takes a standalone table file path.
+# Re-probed 2026-11-27 (read-only) for the pinned b12776-mix-ef2df21:
+# upstream b12776's common/arg.cpp (the pinned build's arg file — the
+# release body's merged PRs touch no arg parsing) defines `{"--ple",
+# "--shard"}, "FNAME,..."` — "extra GGUF shards for the model, comma
+# separated; may be given more than once; paths may live anywhere,
+# including on different drives; --ple is an alias for --shard". The
+# Qwen3.8-Flash-Next repo ships the standalone tables in engram/
+# (https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF,
+# engram/README.md): lossless BF16 102.4 GB / Q8_0 54.4 GB (RMSE 0.0053)
+# / Q5_1 38.4 GB (0.0376) / IQ4_NL 28.8 GB (0.0757); with a standalone
+# table loaded, llama.cpp ignores the quant's own table shard.
+
+# Sampling defaults from Unsloth's own guides (research/unsloth.md "Best
+# settings per model class"); `default_from_model = "family"` scopes them
+# per Family (SPEC-C-5). The Engine's own default is always offered as the
+# unscoped option: for a Family the guides don't cover, it is what renders.
+[[settings]]
+id = "temperature"
+name = "Temperature"
+description = "Sampling temperature: lower is more deterministic, higher more varied. The per-Model guide values apply for Inkling 2 Mini and Qwen3.8-class Models (thinking mode); 0.7 is the Qwen3.8 instruct value."
+tier = "advanced"
+type = "enum"
+default = "0.8"
+default_from_model = "family"
+args = ["--temperature", "{value}"]
+options = [
+  { value = "1.0", label = "1.0 (Inkling 2 Mini; Qwen3.8 thinking)", model_families = ["Inkling-2-Mini", "Qwen/Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", "ukisai/Swift-1.5-Qwen3.8-Flash-Next", "Swift-1.5-Qwen3.8-Flash-Next"], model_architectures = ["inkling2", "inkling2_loop", "qwen4exp"] },
+  { value = "0.7", label = "0.7 (Qwen3.8 instruct)" },
+  { value = "0.8", label = "0.8 (the Engine's default)" },
+]
+# --temp: Inkling `--temp 1.0` (https://unsloth.ai/docs/models/inkling-2-mini);
+# Qwen3.8 thinking temperature=1.0 / instruct 0.7
+# (https://unsloth.ai/docs/models/qwen3.8-next#recommended-settings).
+# Upstream default 0.8 (fork arg.cpp, pinned tree).
+
+[[settings]]
+id = "top_p"
+name = "Nucleus sampling"
+description = "Keep only the smallest set of tokens whose probabilities sum to this value. 1.0 disables the cut. The per-Model guide values apply for Inkling 2 Mini and Qwen3.8-class Models (thinking); 0.8 is the Qwen3.8 instruct value."
+tier = "advanced"
+type = "enum"
+default = "0.95"
+default_from_model = "family"
+args = ["--top-p", "{value}"]
+options = [
+  { value = "1.0", label = "1.0 (Inkling 2 Mini)", model_families = ["Inkling-2-Mini"], model_architectures = ["inkling2", "inkling2_loop"] },
+  { value = "0.95", label = "0.95 (the Engine's default; Qwen3.8 thinking)", model_families = ["Qwen/Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", "ukisai/Swift-1.5-Qwen3.8-Flash-Next", "Swift-1.5-Qwen3.8-Flash-Next"], model_architectures = ["qwen4exp"] },
+  { value = "0.8", label = "0.8 (Qwen3.8 instruct)" },
+]
+# --top-p: Inkling `--top-p 1.0`; Qwen3.8 thinking top_p=0.95 / instruct
+# 0.80 (the same guide URLs as temperature). Upstream default 0.95 (fork
+# arg.cpp, pinned tree).
+
+[[settings]]
+id = "top_k"
+name = "Top-k sampling"
+description = "Keep only the top-k most likely tokens. 0 disables the cut. The per-Model guide values apply for Inkling 2 Mini (0) and Qwen3.8-class Models (20)."
+tier = "advanced"
+type = "enum"
+default = "40"
+default_from_model = "family"
+args = ["--top-k", "{value}"]
+options = [
+  { value = "0", label = "0 (Inkling 2 Mini)", model_families = ["Inkling-2-Mini"], model_architectures = ["inkling2", "inkling2_loop"] },
+  { value = "20", label = "20 (Qwen3.8)", model_families = ["Qwen/Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", "ukisai/Swift-1.5-Qwen3.8-Flash-Next", "Swift-1.5-Qwen3.8-Flash-Next"], model_architectures = ["qwen4exp"] },
+  { value = "40", label = "40 (the Engine's default)" },
+]
+# --top-k: Inkling `--top-k 0`; Qwen3.8 top_k=20 (both modes) (the same
+# guide URLs as temperature). Upstream default 40 (fork arg.cpp, pinned
+# tree).
+
+[[settings]]
+id = "min_p"
+name = "Minimum probability"
+description = "Keep tokens whose probability is at least this fraction of the top token. 0 disables the cut; the per-Model guides use 0.0 for both Inkling 2 Mini and Qwen3.8."
+tier = "advanced"
+type = "enum"
+default = "0.05"
+default_from_model = "family"
+args = ["--min-p", "{value}"]
+options = [
+  { value = "0.0", label = "0.0 (Inkling 2 Mini; Qwen3.8)", model_families = ["Inkling-2-Mini", "Qwen/Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", "ukisai/Swift-1.5-Qwen3.8-Flash-Next", "Swift-1.5-Qwen3.8-Flash-Next"], model_architectures = ["inkling2", "inkling2_loop", "qwen4exp"] },
+  { value = "0.05", label = "0.05 (the Engine's default)" },
+]
+# --min-p: Inkling `--min-p 0.0`; Qwen3.8 min_p=0.0 (the same guide URLs as
+# temperature). Upstream default 0.05 (fork arg.cpp, pinned tree).
+
+[[settings]]
+id = "presence_penalty"
+name = "Presence penalty"
+description = "Penalty for repeating tokens already seen. The Inkling 2 Mini guide uses 1.5 (it says for quants below UD-Q2_K_XL — the schema has no quant-scoped default, so the Family default applies to the whole Family; lower it for strong quants), and Qwen3.8 instruct uses 1.5 while thinking mode stays at 0.0."
+tier = "advanced"
+type = "enum"
+default = "0.0"
+default_from_model = "family"
+args = ["--presence-penalty", "{value}"]
+options = [
+  { value = "1.5", label = "1.5 (Inkling 2 Mini; Qwen3.8 instruct)", model_families = ["Inkling-2-Mini"], model_architectures = ["inkling2", "inkling2_loop"] },
+  { value = "0.0", label = "0.0 (the Engine's default; Qwen3.8 thinking)" },
+]
+# --presence-penalty: Inkling "presence_penalty 1.5 for quants below
+# UD-Q2_K_XL" (https://unsloth.ai/docs/models/inkling-2-mini); Qwen3.8
+# thinking 0.0 / instruct 1.5
+# (https://unsloth.ai/docs/models/qwen3.8-next#recommended-settings).
+# The quant condition is not expressible per Family (SPEC-C-5 has no
+# quant-scoped option), so the Family default is the guide's 1.5.
+
+[[settings]]
+id = "repetition_penalty"
+name = "Repetition penalty"
+description = "Penalty for repeating tokens: 1.0 (the Engine's default) is both Qwen3.8 modes' guide value, so nothing is sent unless you pick a value."
+tier = "advanced"
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+step = 0.05
+args = ["--repetition-penalty", "{value}"]
+engine_decides = true
+# --repetition-penalty: Qwen3.8 thinking and instruct both use 1.0 = the
+# Engine's default (the Qwen3.8 guide URL); nothing to send by default.
+
+[[settings]]
+id = "reasoning_effort"
+name = "Reasoning effort"
+description = "The thinking budget for Models whose chat template takes a `reasoning_effort` kwarg (Qwen3.8-class, through `--chat-template-kwargs`). xhigh is the Qwen3.8 guide's default; Off sends no kwarg at all (Inkling's template takes none)."
+tier = "advanced"
+type = "enum"
+default = "off"
+default_from_model = "family"
+args = ["--chat-template-kwargs", "{{\"reasoning_effort\":\"{value}\"}}"]
+options = [
+  { value = "xhigh", label = "xhigh (Qwen3.8 guide default)", model_families = ["Qwen/Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", "ukisai/Swift-1.5-Qwen3.8-Flash-Next", "Swift-1.5-Qwen3.8-Flash-Next"], model_architectures = ["qwen4exp"] },
+  { value = "off", label = "Off (no kwarg)", model_families = ["Inkling-2-Mini"], model_architectures = ["inkling2", "inkling2_loop"], args = [] },
+  { value = "medium", label = "medium" },
+  { value = "low", label = "low" },
+  { value = "none", label = "none" },
+]
+# --chat-template-kwargs '{"reasoning_effort":"…"}': Qwen3.8 "(xhigh
+# default, medium, low, none)" (https://unsloth.ai/docs/models/qwen3.8-
+# next#recommended-settings). `off` overrides the setting's args to none:
+# Models without a reasoning budget (Inkling) must not send the kwarg.
+
+[[settings]]
+id = "spec_draft_n_max"
+name = "Speculative draft length"
+description = "How many tokens speculative decoding drafts at a time before verification. The Engine default is 3; Inkling 2's DSpark drafter is clamped to 7 and Unsloth Studio uses 2."
+tier = "advanced"
+type = "integer"
+default = 3
+min = 1
+max = 64
+unit = "tokens"
+args = ["--spec-draft-n-max", "{value}"]
+# --spec-draft-n-max default 3 (fork arg.cpp, pinned tree); Inkling DSpark
+# clamped to 7, Studio uses 2
+# (https://unsloth.ai/docs/models/inkling-2-mini).
+
+[[settings]]
+id = "auto_fit"
+name = "Auto-fit to memory"
+description = "Let llama.cpp shrink unset values (context, GPU layers) so the Model fits. Makes memory use harder to predict."
+tier = "advanced"
+type = "toggle"
+default = false
+args = ["--fit", "on"]
+args_off = ["--fit", "off"]
+
+# Setting combinations the pinned build refuses (verified in the pinned
+# arg.cpp): a quantized V cache only works with flash attention, and
+# `--lazy-mode on` needs a mapped load.
+[[conflicts]]
+a = { id = "flash_attention", values = ["off"] }
+b = { id = "cache_type_v", values = ["q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl"] }
+reason = "A quantized V cache only works with flash attention (the Engine refuses the launch with `--flash-attn off`)."
+
+[[conflicts]]
+a = { id = "lazy_mode", values = ["on"] }
+b = { id = "load_mode", values = ["none", "mlock", "dio"] }
+reason = "`--lazy-mode on` reads tensors from the disk on demand and needs a mapped load (`--load-mode auto` or `mmap`)."
+
+# Speculative Methods on b12776-mix-ef2df21: the fork's --help shows the
+# same spec types as mainline. DSpark here runs both drafter layouts
+# (unslothai#405), including Inkling 2's; mainline DSpark for Inkling is
+# still open PR ggml-org#32218, so Inkling DSpark is this Engine's path.
+# draft-mtp with `--spec-draft-model` loads the shared MTP module file as
+# the draft model (common/speculative.cpp, pinned tree: the MTP context is
+# created against the draft model's file); without a draft model it runs
+# against the target's own heads — so both methods exist.
+[[speculative_methods]]
+id = "draft-mtp"
+kind = "mtp"
+name = "MTP"
+description = "Multi-token prediction heads inside the Model."
+needs_drafter = false
+args = ["--spec-type", "draft-mtp"]
+
+[[speculative_methods]]
+id = "draft-mtp-module"
+kind = "draft_model"
+name = "MTP module"
+description = "The shared MTP module file (e.g. Qwen3.8's `-shared-Q8_0` GGUF) loads as the draft model."
+needs_drafter = true
+support_level = "beta"
+model_families = ["Qwen/Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", "ukisai/Swift-1.5-Qwen3.8-Flash-Next", "Swift-1.5-Qwen3.8-Flash-Next"]
+model_architectures = ["qwen4exp"]
+args = ["--spec-type", "draft-mtp"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+# qwen4exp MTP heads (unslothai#240,
+# https://github.com/unslothai/llama.cpp/pull/240): the shared module is a
+# separate file the fork loads through -md/--spec-draft-model
+# (research/unsloth.md: "MTP: shared MTP module (qwen4exp #240)").
+
+[[speculative_methods]]
+id = "draft-simple"
+kind = "draft_model"
+name = "Draft Model"
+description = "A small Model of the same family proposes tokens."
+needs_drafter = true
+args = ["--spec-type", "draft-simple"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "draft-eagle3"
+kind = "eagle3"
+name = "EAGLE-3"
+needs_drafter = true
+args = ["--spec-type", "draft-eagle3"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "draft-dflash"
+kind = "dflash"
+name = "DFlash"
+needs_drafter = true
+support_level = "beta"
+args = ["--spec-type", "draft-dflash"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "draft-dspark"
+kind = "dspark"
+name = "DSpark"
+description = "A DSpark Drafter proposes a block of tokens; the Model verifies them in one pass."
+needs_drafter = true
+support_level = "beta"
+args = ["--spec-type", "draft-dspark"]
+drafter_args = ["--spec-draft-model", "{drafter}"]
+
+[[speculative_methods]]
+id = "ngram-mod"
+kind = "ngram"
+name = "n-gram"
+description = "Reuses repeated text from the context; no Drafter needed."
+needs_drafter = false
+args = ["--spec-type", "ngram-mod"]
+
+[multi_device]
+supported = true
+
+[[multi_device.split_modes]]
+id = "layer"
+name = "Layer split"
+description = "Whole layers are placed on each Device in proportion."
+args = ["--device", "{device_names}", "--split-mode", "layer", "--tensor-split", "{proportions}"]
+
+[[multi_device.split_modes]]
+id = "row"
+name = "Row split"
+description = "Each layer's rows are split across Devices; the Primary Device keeps the context cache."
+builds = ["rocm"]
+args = ["--device", "{device_names}", "--split-mode", "row", "--tensor-split", "{proportions}"]
+context_cache = "primary"
+
+[designed_offload]
+enabled = false
+
+[vision]
+supported = true
+args = ["--mmproj", "{vision_projector}"]
+
+[models]
+formats = ["gguf"]
+
+# Inkling 2 Mini (Thinking Machines, 2026-11-20, Apache-2.0): 26.2B total /
+# 3.4B active, 24 layers of which the middle 12 run 3x with shared weights,
+# MoE routes 8 of 128 experts, hybrid local/global attention, up to 1M
+# context. Unsloth's guide recommends UD-Q4_K_XL (17.6 GB); UD-Q3_K_XL
+# (13.6 GB) fits the 16 GB RX 9060 XT with a small context. The repo changed
+# on 2026-11-23: the root files are the mainline `inkling2_loop` layout,
+# `Mainline_Support/` holds byte-identical copies with the `.gguf_file`
+# extension, and `Old_Support/` keeps the older Unsloth layout. The fork's
+# prebuilts load both model layouts (unslothai#395) and both drafter
+# layouts (#405).
+[[paired_models]]
+id = "inkling-2-mini-ud-q4-k-xl"
+name = "Inkling 2 Mini UD-Q4_K_XL"
+family = "Inkling-2-Mini"
+format = "gguf"
+support_level = "beta"
+source = { kind = "huggingface", repo = "unsloth/Inkling-2-Mini-GGUF", path = "Inkling-2-Mini-UD-Q4_K_XL.gguf" }
+# The DSpark Drafter is converted from Inkling's own 3-layer block drafter
+# (block size 8). It borrows the target's embeddings and LM head, so it is
+# never pinned with `-devd`; `--spec-draft-n-max` is clamped to 7 and
+# Unsloth Studio uses 2.
+drafters = [
+  { id = "dspark-inkling-2-mini-q8-0", name = "DSpark Inkling 2 Mini Q8_0", speculative_method = "draft-dspark", source = { kind = "huggingface", repo = "unsloth/Inkling-2-Mini-GGUF", path = "dspark-Inkling-2-Mini-Q8_0.gguf" } },
+]
+vision_projectors = [
+  { id = "mmproj-f16", name = "Inkling 2 Mini projector F16", source = { kind = "huggingface", repo = "unsloth/Inkling-2-Mini-GGUF", path = "mmproj-F16.gguf" } },
+]
+
+[[paired_models]]
+id = "inkling-2-mini-ud-q3-k-xl"
+name = "Inkling 2 Mini UD-Q3_K_XL"
+family = "Inkling-2-Mini"
+format = "gguf"
+support_level = "beta"
+source = { kind = "huggingface", repo = "unsloth/Inkling-2-Mini-GGUF", path = "Inkling-2-Mini-UD-Q3_K_XL.gguf" }
+drafters = [
+  { id = "dspark-inkling-2-mini-q8-0", name = "DSpark Inkling 2 Mini Q8_0", speculative_method = "draft-dspark", source = { kind = "huggingface", repo = "unsloth/Inkling-2-Mini-GGUF", path = "dspark-Inkling-2-Mini-Q8_0.gguf" } },
+]
+vision_projectors = [
+  { id = "mmproj-f16", name = "Inkling 2 Mini projector F16", source = { kind = "huggingface", repo = "unsloth/Inkling-2-Mini-GGUF", path = "mmproj-F16.gguf" } },
+]
+
+# Mainline_Support copies: separate Models in the same Model Family,
+# runnable on mainline llama.cpp >= b12611 (PR #32704). The `.gguf_file`
+# extension is intentional; save_as renames each to `.gguf` after download.
+# No DSpark Drafter is listed for them: mainline DSpark for Inkling is open
+# PR #32218, so these Models run on mainline without speculative decoding.
+[[paired_models]]
+id = "inkling-2-mini-mainline-ud-q4-k-xl"
+name = "Inkling 2 Mini UD-Q4_K_XL (mainline)"
+family = "Inkling-2-Mini"
+format = "gguf"
+support_level = "beta"
+source = { kind = "huggingface", repo = "unsloth/Inkling-2-Mini-GGUF", path = "Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file", save_as = "Inkling-2-Mini-UD-Q4_K_XL-mainline.gguf" }
+
+[[paired_models]]
+id = "inkling-2-mini-mainline-ud-q3-k-xl"
+name = "Inkling 2 Mini UD-Q3_K_XL (mainline)"
+family = "Inkling-2-Mini"
+format = "gguf"
+support_level = "beta"
+source = { kind = "huggingface", repo = "unsloth/Inkling-2-Mini-GGUF", path = "Mainline_Support/Inkling-2-Mini-UD-Q3_K_XL.gguf_file", save_as = "Inkling-2-Mini-UD-Q3_K_XL-mainline.gguf" }
+
+[footprint]
+# Same engine lineage as llama-cpp.toml (research/llama-cpp.md §4); the
+# looped layers make KV per token a model-specific question, calibrated
+# from the `llama_kv_cache: size = …` log on real runs [unverified].
+vram_overhead_bytes = 268435456
+ram_overhead_bytes = 536870912
+ram_settings = [{ setting = "cache_ram", bytes_per_unit = 1048576 }]
+gpu_layers_setting = "gpu_layers"
+# llama.cpp keeps the input embeddings in system RAM whatever `-ngl` says
+# ("very little benefit to offloading the input layer"), and `-ngl` counts
+# the output layer as one more layer: it is offloaded only when `-ngl` is
+# above the layer count (llama-model.cpp, SPEC-A-8). Tied embeddings (no
+# `output.weight`, the output reuses `token_embd`) are not modelled.
+host_tensors = ["token_embd.weight"]
+output_tensors = ["output.weight"]
+
+[footprint.context_cache]
+scaling = "model_kv"
+cache_type_settings = ["cache_type_k", "cache_type_v"]
+
+[footprint.compute_buffer]
+base_bytes = 134217728
+terms = [
+  { bytes = 4, per = ["ubatch_size", "model.vocab_size"] },
+  { bytes = 4, per = ["ubatch_size", "context_length", "model.head_count"], when = { setting = "flash_attention", values = ["off"] } },
+]
+
+# The fork reports the same Prometheus gauges as mainline with --metrics.
+[launch.metrics]
+path = "/metrics"
+format = "prometheus"
+tokens_per_second = "llamacpp:predicted_tokens_seconds"
+encode_tokens_per_second = "llamacpp:prompt_tokens_seconds"
+active_requests = "llamacpp:requests_processing"
+
+[upstream_check]
+kind = "github_tag"
+reference = "unslothai/llama.cpp"

@@ -1,0 +1,49 @@
+/* Design tokens: docs/design/visual-style.md. The ONLY place colors, fonts
+   and borders are defined. Everything else uses var(--token). */
+:root {
+  /* Leather (backgrounds) */
+  --leather-950: #0d1115;
+  --leather-900: #141a20;
+  --leather-800: #1c232b;
+  --leather-700: #262f38;
+  --leather-600: #34404b;
+
+  /* Gold foil (structure, headings) */
+  --gold-300: #e8cf8a;
+  --gold-500: #c9a24a;
+  --gold-700: #8a6a2c;
+
+  /* Stormlight (live, interactive) */
+  --storm-300: #7fb2ff;
+  --storm-500: #2f6fe0;
+  --storm-700: #173d8c;
+
+  /* Text */
+  --parchment: #e6e1d6;
+  --parchment-muted: #9aa3ad;
+
+  /* Status (warnings are never gold) */
+  --ember: #d9733a;
+  --crimson: #c8463d;
+
+  /* Derived (still tokens: use these, never raw rgba in components) */
+  --storm-700-a35: rgba(23, 61, 140, .35);
+  --storm-700-a55: rgba(23, 61, 140, .55);
+  --gold-500-a04: rgba(201, 162, 74, .035);
+
+  /* Type. Fonts are not downloaded (local-only); these fall back to
+     system faces when Cinzel / Inter / JetBrains Mono are not installed. */
+  --font-heading: "Cinzel", "Cormorant SC", "Trajan Pro", Georgia, serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", monospace;
+
+  /* Borders and shape */
+  --border-subtle: 1px solid var(--gold-700);
+  --border-strong: 1px solid var(--gold-500);
+  --border-divider: 1px solid var(--leather-600);
+  --radius: 6px;
+  --radius-sm: 4px;
+
+  /* Layout */
+  --sidebar-width: 210px;
+}

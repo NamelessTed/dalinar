@@ -1,0 +1,80 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Dalinar mockup</title>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--l950:#0d1115;--l900:#141a20;--l800:#1c232b;--l700:#262f38;--l600:#34404b;--g300:#e8cf8a;--g500:#c9a24a;--g700:#8a6a2c;--s300:#7fb2ff;--s500:#2f6fe0;--s700:#173d8c;--p:#e6e1d6;--pm:#9aa3ad;--ember:#d9733a;--crimson:#c8463d}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--l950);color:var(--p);font:14px/1.45 Inter,system-ui,sans-serif}
+.app{display:grid;grid-template-columns:210px 1fr;min-height:640px}
+.side{background:var(--l900);border-right:1px solid var(--g700);padding:18px 0;
+ background-image:repeating-linear-gradient(45deg,rgba(201,162,74,.035) 0 2px,transparent 2px 10px),repeating-linear-gradient(-45deg,rgba(201,162,74,.035) 0 2px,transparent 2px 10px)}
+.brand{font-family:Cinzel,serif;color:var(--g300);font-size:20px;letter-spacing:.12em;text-align:center;padding:4px 0 18px;border-bottom:1px solid var(--g700);margin:0 16px 12px}
+.nav a{display:block;padding:8px 22px;color:var(--pm);text-decoration:none;border-left:2px solid transparent}
+.nav a.on{color:var(--g300);border-left-color:var(--g500);background:linear-gradient(90deg,rgba(23,61,140,.35),transparent)}
+.nav .sub{padding-left:38px;font-size:13px}
+.main{display:flex;flex-direction:column}
+.top{display:flex;align-items:center;gap:14px;padding:12px 22px;background:var(--l900);border-bottom:1px solid var(--g700)}
+.top .host{font-family:Cinzel,serif;color:var(--g300);letter-spacing:.06em}
+.addr{font-family:'JetBrains Mono',monospace;font-size:12.5px;background:var(--l700);border:1px solid var(--g700);padding:4px 10px;border-radius:4px;color:var(--s300)}
+.sp{flex:1}
+.lock{color:var(--pm);font-size:12.5px}
+.kill{background:transparent;color:var(--crimson);border:1px solid var(--crimson);padding:6px 14px;border-radius:4px;font-weight:600;cursor:pointer}
+.content{padding:22px;display:flex;flex-direction:column;gap:22px}
+h2{font-family:Cinzel,serif;color:var(--g300);font-weight:500;font-size:15px;letter-spacing:.1em;margin:0 0 10px;text-transform:uppercase}
+.devs{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.card{background:var(--l800);border:1px solid var(--g700);border-radius:6px;padding:14px 16px;box-shadow:inset 0 0 0 3px var(--l800),inset 0 0 0 4px rgba(23,61,140,.55)}
+.dh{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.med{width:30px;height:30px;border-radius:50%;border:2px solid var(--g500);display:grid;place-items:center;background:var(--l950);color:var(--s300);font-size:14px}
+.dn{font-weight:600}.dk{color:var(--pm);font-size:12px}
+.bar{height:12px;background:var(--l950);border:1px solid var(--l600);border-radius:3px;display:flex;overflow:hidden}
+.bar i{display:block;height:100%}
+.mono{font-family:'JetBrains Mono',monospace;font-size:12.5px}
+.row{display:flex;justify-content:space-between;color:var(--pm);font-size:12.5px;margin-top:6px}
+table{width:100%;border-collapse:collapse;background:var(--l800);border:1px solid var(--g700);border-radius:6px;overflow:hidden}
+th{font-family:Cinzel,serif;font-weight:500;color:var(--g500);font-size:11.5px;letter-spacing:.1em;text-transform:uppercase;text-align:left;padding:9px 12px;border-bottom:1px solid var(--g700);background:var(--l900)}
+td{padding:9px 12px;border-bottom:1px solid var(--l700)}
+.st{display:inline-flex;align-items:center;gap:6px;font-size:12.5px}
+.dot{width:8px;height:8px;border-radius:50%}
+.ready .dot{background:var(--s500);box-shadow:0 0 8px var(--s300)}
+.starting .dot{background:var(--s300);animation:p 1.2s infinite}
+.crashed{color:var(--crimson)}.crashed .dot{background:var(--crimson)}
+@keyframes p{50%{opacity:.3}}
+.warn{color:var(--ember)}
+.badge{border:1px solid var(--g500);color:var(--g300);font-size:10.5px;padding:0 6px;border-radius:9px;margin-left:6px;text-transform:uppercase;letter-spacing:.06em}
+.btn{background:var(--l700);color:var(--p);border:1px solid var(--g700);padding:4px 10px;border-radius:4px;font-size:12px}
+.btn.pri{background:var(--g500);color:var(--l950);border-color:var(--g500);font-weight:600}
+.sw{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.sw span{width:34px;height:22px;border-radius:3px;border:1px solid var(--l600)}
+</style></head><body>
+<div class="app">
+ <aside class="side">
+  <div class="brand">DALINAR</div>
+  <nav class="nav">
+   <a class="on" href="#">Dashboard</a><a href="#">Instances</a><a href="#">Launch Profiles</a>
+   <a href="#">Models</a><a class="sub" href="#">Library</a><a class="sub" href="#">Discover</a><a class="sub" href="#">Downloads</a><a class="sub" href="#">Import</a>
+   <a href="#">Engines</a><a href="#">Gateway &amp; Access</a><a href="#">Settings</a>
+  </nav>
+ </aside>
+ <div class="main">
+  <div class="top"><span class="host">ai-pc</span><span class="addr">https://ai-pc:8400/v1 ⧉</span><span class="sp"></span><span class="lock">🔒 Network access on · 3 API keys</span><button class="kill">Kill All</button></div>
+  <div class="content">
+   <section><h2>Devices</h2>
+    <div class="devs">
+     <div class="card"><div class="dh"><div class="med">◆</div><div><div class="dn">Radeon AI PRO R9700 · 0</div><div class="dk">gfx1201 · 32 GB · Primary in 1 Instance</div></div></div>
+      <div class="bar"><i style="width:52%;background:var(--s500)"></i><i style="width:18%;background:var(--s700)"></i></div>
+      <div class="row"><span class="mono">22.4 / 32.0 GB</span><span class="mono">87% · 71°C · 248 W</span></div></div>
+     <div class="card"><div class="dh"><div class="med">◆</div><div><div class="dn">Radeon AI PRO R9700 · 1</div><div class="dk">gfx1201 · 32 GB</div></div></div>
+      <div class="bar"><i style="width:52%;background:var(--s500)"></i><i style="width:9%;background:#4a6fb0"></i></div>
+      <div class="row"><span class="mono">19.5 / 32.0 GB</span><span class="mono">82% · 68°C · 231 W</span></div></div>
+    </div></section>
+   <section><h2>Instances</h2>
+    <table><tr><th>Launch Profile</th><th>State</th><th>Devices</th><th>Tok/s</th><th>Memory (actual / est.)</th><th></th></tr>
+     <tr><td>qwen3.8-27b-iq8r@radiance</td><td><span class="st ready"><span class="dot"></span>Ready</span></td><td class="mono">R9700·0, R9700·1 (TP)</td><td class="mono">41.2</td><td class="mono">33.1 / 32.4 GB</td><td><button class="btn">Test</button> <button class="btn">Stop</button></td></tr>
+     <tr><td>inkling-2-mini@unsloth-llama.cpp</td><td><span class="st ready"><span class="dot"></span>Ready</span></td><td class="mono">R9700·0</td><td class="mono">96.8</td><td class="mono">5.8 / 6.1 GB</td><td><button class="btn">Test</button> <button class="btn">Stop</button></td></tr>
+     <tr><td>qwen3.8-flash-next@strata</td><td><span class="st starting"><span class="dot"></span>Starting</span></td><td class="mono">R9700·1</td><td class="mono">–</td><td class="mono warn">⚠ est. 30.2 GB · 12.5 free</td><td><button class="btn">Stop</button></td></tr>
+     <tr><td>nomic-embed@llama.cpp</td><td><span class="st crashed"><span class="dot"></span>Crashed · out of memory</span></td><td class="mono">R9700·1</td><td class="mono">–</td><td class="mono">–</td><td><button class="btn">Log</button> <button class="btn pri">Restart</button></td></tr>
+    </table></section>
+  </div>
+ </div>
+</div>
+</body></html>

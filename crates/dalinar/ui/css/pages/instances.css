@@ -1,0 +1,157 @@
+/* Instances and Launch Profiles pages. */
+.intro { margin: -6px 0 14px; }
+.page-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
+.page-head h2 { margin: 0; }
+.table-wrap { overflow-x: auto; }
+.model-name { font-weight: 600; word-break: break-word; }
+.model-sub { color: var(--parchment-muted); font-size: 12px; }
+.table tr.selected td { background: var(--storm-700-a35); }
+.table td.actions { white-space: nowrap; }
+.table td.actions .btn + .btn { margin-left: 6px; }
+
+/* New Launch Profile form */
+.profile-form { max-width: 920px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px 18px; }
+.form-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.form-field label { color: var(--gold-300); font-size: 12.5px; letter-spacing: .04em; }
+.form-field .help { color: var(--parchment-muted); font-size: 12px; }
+.form-field select.input { width: 100%; }
+.form-field p { margin: 0; }
+.with-unit { display: flex; align-items: center; gap: 8px; }
+.with-unit .input { flex: 1; }
+.form-actions { margin-top: 14px; }
+.form-actions .btn { padding: 6px 14px; font-size: 13px; }
+
+/* Success notice; .banner alone is the error style. */
+.ok-notice { border-color: var(--storm-500); margin-bottom: 12px; }
+.ok-notice::before { content: "\2714  "; color: var(--storm-300); }
+
+/* Instance detail */
+#instance-detail h3 { font-size: 13px; margin: 0 0 8px; }
+.crash-report {
+  border: 1px solid var(--crimson);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  margin-bottom: 14px;
+}
+.crash-report p { margin: 0 0 6px; }
+.crash-report.restarting { border-color: var(--ember); }
+.crash-report .policy { font-size: 12.5px; }
+.crash-log > summary { cursor: pointer; color: var(--parchment-muted); font-size: 12px; margin-bottom: 6px; }
+.test-prompt { margin-bottom: 14px; max-width: 920px; }
+.test-prompt .reply { margin-top: 10px; }
+.test-prompt .reply p { margin: 0 0 4px; }
+.reply-text { white-space: pre-wrap; border-left: 2px solid var(--storm-500); padding-left: 10px; }
+.log-head { display: flex; align-items: baseline; gap: 10px; }
+.log {
+  background: var(--leather-950);
+  border: var(--border-divider);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  margin: 0;
+  height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.log.tail { height: auto; max-height: 220px; }
+.log .stderr { color: var(--parchment-muted); }
+
+/* Settings generated from the Engine manifest's settings schema (07): the
+   basics sit in the grid, the advanced ones fold away under them. */
+.advanced { margin-top: 16px; border-top: var(--border-divider); padding-top: 10px; }
+.advanced > summary {
+  cursor: pointer; color: var(--gold-300); font-size: 12.5px;
+  letter-spacing: .04em; list-style: none;
+}
+.advanced > summary::-webkit-details-marker { display: none; }
+.advanced > summary::before { content: "\25B8  "; color: var(--gold-500); }
+.advanced[open] > summary::before { content: "\25BE  "; }
+.advanced-body { margin-top: 12px; }
+.advanced-body .form-grid { margin-bottom: 4px; }
+
+.setting-number { display: grid; gap: 6px; }
+input[type="range"].range {
+  width: 100%; margin: 0; background: transparent; accent-color: var(--gold-500);
+}
+input[type="range"].range:focus-visible { outline: 1px solid var(--storm-300); outline-offset: 2px; }
+textarea.input.mono { font-family: var(--font-mono); font-size: 12px; resize: vertical; min-height: 2.6em; }
+
+label.switch-row { display: flex; align-items: center; gap: 8px; color: var(--parchment); font-size: 13px; }
+input[type="checkbox"].switch {
+  appearance: none; flex: none; width: 34px; height: 18px; border-radius: 9px;
+  background: var(--leather-700); border: var(--border-subtle); position: relative; cursor: pointer;
+}
+input[type="checkbox"].switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
+  border-radius: 50%; background: var(--parchment-muted); transition: transform .12s ease, background .12s ease;
+}
+input[type="checkbox"].switch:checked { background: var(--storm-700-a55); border-color: var(--storm-500); }
+input[type="checkbox"].switch:checked::after { transform: translateX(16px); background: var(--gold-300); }
+input[type="checkbox"].switch:focus-visible { outline: 1px solid var(--storm-300); outline-offset: 2px; }
+.switch-text { color: var(--parchment-muted); font-size: 12px; }
+
+/* The row of the Profile being edited, and the actions beside each Profile. */
+.table td.actions .btn.danger { padding: 4px 10px; font-size: 12px; font-weight: inherit; }
+.table td.actions .btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* The Launch Profile editor: settings on the left, the sticky Footprint
+   Estimate on the right (09); stacked on narrow screens. */
+.profile-editor { display: grid; grid-template-columns: minmax(0, 920px) minmax(260px, 340px); gap: 18px; align-items: start; }
+@media (max-width: 1180px) { .profile-editor { grid-template-columns: minmax(0, 1fr); } }
+.footprint { position: sticky; top: 12px; }
+.footprint h2 { font-size: 14px; margin: 0 0 10px; }
+.footprint h3 { font-size: 12.5px; margin: 0 0 6px; color: var(--gold-300); letter-spacing: .04em; }
+.footprint-block { border-top: var(--border-divider); padding-top: 10px; margin-top: 10px; }
+.footprint-bar { margin: 4px 0 8px; }
+.footprint-bar.over i { background: var(--ember); }
+.footprint-rows { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.footprint-rows td { padding: 2px 0; }
+.footprint-rows tr.total td { border-top: var(--border-divider); padding-top: 4px; font-weight: 600; }
+.footprint-line { margin: 6px 0 0; font-size: 12px; color: var(--parchment-muted); }
+.footprint-warnings { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 6px; }
+.footprint-warnings .status { align-items: flex-start; }
+.footprint-warnings .status .dot { margin-top: 5px; flex: none; }
+.footprint-notes { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 4px; font-size: 12px; }
+.footprint-foot { margin: 12px 0 0; font-size: 12px; }
+
+/* Devices in priority order (10): one row per Host Device; the chosen ones
+   first, the Primary Device on top, with ↑ ↓ to reorder. */
+.device-field { grid-column: 1 / -1; }
+.field-label { color: var(--gold-300); font-size: 12.5px; letter-spacing: .04em; }
+.device-pick { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.device-row {
+  display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+  border: var(--border-subtle); border-radius: var(--radius-sm); font-size: 13px;
+}
+.device-row.chosen { border-color: var(--storm-500); background: var(--storm-700-a35); }
+.device-row.unusable { opacity: .6; }
+.device-row label { flex: 1; min-width: 0; cursor: pointer; color: var(--parchment); font-size: 13px; letter-spacing: 0; }
+.device-row .device-why { color: var(--parchment-muted); }
+.device-order { display: flex; align-items: center; gap: 6px; }
+.btn.icon { padding: 1px 8px; font-size: 12px; }
+.btn.icon:disabled { opacity: .4; cursor: not-allowed; }
+.split-percentages { grid-column: 1 / -1; }
+.split-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 18px; }
+.split-grid .split-device { flex: 1; color: var(--parchment); font-size: 12.5px; letter-spacing: 0; }
+.split-grid .input { max-width: 80px; flex: none; }
+/* Drafter picker (16): Drafters the Engine Manifest offers for download. */
+.drafter-offers { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.drafter-offers li { display: flex; gap: 8px; align-items: center; }
+
+/* A setting that doesn't apply to the Profile's Model family (38): shown,
+   greyed out, with the reason under it. */
+.profile-form .form-field.inapplicable label,
+.profile-form .form-field.inapplicable .input {
+  opacity: 0.55;
+}
+
+.pin-cell { text-align: center; }
+.btn.pin { min-width: 2.2rem; }
+.btn.pinned { background: var(--gold-500); color: var(--leather-950); border-color: var(--gold-500); }
+.btn.locked { background: var(--gold-300); color: var(--leather-950); border-color: var(--gold-500); }
+.pin-cell .btn { margin-right: 0.25rem; }
+.pin-cell .btn:last-child { margin-right: 0; }

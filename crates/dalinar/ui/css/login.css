@@ -1,0 +1,5 @@
+/* Login form for browsers on another machine (19). */
+.login { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+.login-card { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 14px; }
+.login-card .brand { padding: 0; }
+.login-card p { margin: 0; color: var(--parchment-muted); }

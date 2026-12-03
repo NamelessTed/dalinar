@@ -1,0 +1,277 @@
+# Engine Manifest: Paiton (Eliovp), Inkling 2 Mini single-card launcher.
+# Schema: crates/dalinar/src/catalog/manifest.rs; guide: docs/dev/engine-manifests.md.
+# Spec: .scratch/paiton-inkling2mini/spec.md; ticket: 01-paiton-inkling2mini-engine-manifest.md.
+#
+# A second, separate Paiton Engine (not a Build of paiton.toml / paiton-flashnext.toml,
+# which this file never touches): Eliovp's single-card Inkling 2 Mini launcher,
+# `models/Inkling-2-Mini/`, default mode only (no `--fast`/`--w3`/`--fp8-prefill`; a
+# later batch's job once this default is proven on real gfx1200 hardware, spec Out of
+# Scope). Source read at the pinned tag `inkling-2-mini-rdna4-v1.4.0`
+# (github.com/Eliovp-BV/paiton-vllm-plugin, `models/Inkling-2-Mini/{README.md,
+# serve-docker.sh,server.py,Dockerfile,checkpoint.lock.json}`), 2 Dec 2026.
+#
+# Image: `ghcr.io/eliovp/paiton-vllm-plugin:inkling-2-mini-rdna4-v1.4.0`, the exact
+# reference `serve-docker.sh` itself resolves to by default (its `default_image=`
+# line). Digest probed read-only on ghcr.io (anonymous pull token, manifest GET with an
+# OCI index Accept header; the image was NOT pulled): the registry's
+# `Docker-Content-Digest` for that tag is sha256:4ee88248638b29db39bd3c6b6d32f23c7e79d2d1c46efd4e2546a38a5de92e9c
+# (an OCI image index with one linux/amd64 manifest, sha256:c3f60580…, plus an
+# unrelated attestation manifest) — the same value `serve-docker.sh` hardcodes as its
+# own `@sha256:...` pin, confirmed independently against the registry. `download_bytes`
+# is the sum of the 56 layers of the linux/amd64 platform manifest, 23,016,834,981
+# bytes (the README's own "a 23 GB download" for the image).
+#
+# Support Level beta: the Build covers two architectures at very different levels of
+# real testing (spec, Problem Statement's own table from the README's "Cards" section):
+#   - gfx1201 (Radeon AI PRO R9700, 32 GB): "fully qualified, all modes".
+#   - gfx1201 (RX 9070 / 9070 XT, 16 GB): "default image; tested on an R9700 held to
+#     16 GB, not the card itself".
+#   - gfx1200 (RX 9060 XT, 16 GB): "checked at the instruction level only: the native
+#     code has gfx1200 builds with the same instructions as gfx1201; not run on any
+#     gfx1200 card". Not a self-build candidate (spec, Problem Statement): the plugin is
+#     Apache-2.0 but "the Paiton compiler is proprietary" (README "Requirements" /
+#     NOTICE.md), so there is no public kernel source to build against gfx1200 even if
+#     wanted — the published image already carries the gfx1200 kernels, and the gap is a
+#     real-hardware verification one (this batch's ticket 02), not a build one.
+# One Build; no `device_counts` (one card, any count — `[multi_device] supported =
+# false` below refuses more than one Device the same way every single-card Engine
+# here does).
+#
+# Known, documented gap this ticket does NOT solve (ticket 02 is real-hardware
+# verification, not this plumbing): `server.py` (the image's ENTRYPOINT) always fetches
+# its own checkpoint with `huggingface_hub.snapshot_download(lock['model'],
+# lock['revision'], ...)` into whatever `HF_HOME` names — there is no `--model <path>`
+# flag it honors before that call runs, so it does not read from Dalinar's generic
+# Model Library mount the way `paiton-flashnext.toml`'s worker does. The Paired Model
+# below still downloads the same pinned revision into the Library (so Dalinar's
+# footprint/size accounting and "installed" state are correct, same discipline as
+# every other Engine here), but in this first cut the container will also fetch the
+# same bytes itself over the network on first start, rather than reading the Library's
+# copy. The image's own default `HF_HOME`/`XDG_CACHE_HOME` point at `/models/cache`
+# (its Dockerfile `ENV`, inside its `/models/cache` `VOLUME`), which `validate.rs`
+# refuses as a `[launch.container].state_dir` (reserved for the Model Library); `[launch.env]`
+# below redirects `HF_HOME`/`HF_HUB_CACHE`/`XDG_CACHE_HOME`/`VLLM_CACHE_ROOT` to a
+# state_dir of their own instead, so that self-fetch is still cached across restarts
+# the same way `serve-docker.sh`'s own `-v "$cache:/models/cache"` mount keeps it.
+
+schema_version = 1
+
+[engine]
+id = "paiton-inkling2mini"
+name = "Paiton — Inkling 2 Mini"
+description = "Inkling 2 Mini (Thinking Machines) on AMD RDNA4 through the Paiton vLLM plugin's single-card launcher, default mode: one Radeon AI PRO R9700, RX 9070/9070 XT or RX 9060 XT."
+homepage = "https://github.com/Eliovp-BV/paiton-vllm-plugin"
+support_level = "beta"
+
+[[builds]]
+id = "rocm"
+name = "ROCm (gfx1200 or gfx1201, one card)"
+version = "inkling-2-mini-rdna4-v1.4.0"
+gpu_stack = "rocm"
+gpu_architectures = ["gfx1200", "gfx1201"]
+image = { reference = "ghcr.io/eliovp/paiton-vllm-plugin:inkling-2-mini-rdna4-v1.4.0", digest = "sha256:4ee88248638b29db39bd3c6b6d32f23c7e79d2d1c46efd4e2546a38a5de92e9c", download_bytes = 23016834981 }
+
+[launch]
+api = "openai"
+port = 8042
+# The image's own ENTRYPOINT (Dockerfile: `ENTRYPOINT ["python3",
+# "/opt/paiton/inkling2/server.py"]`); `serve-docker.sh`'s default mode passes it no
+# extra arguments at all (`args=()` stays empty unless the user adds `--fast`/`--w3`/
+# `--fp8-prefill`/etc., all out of scope here), so this manifest's own `args` stay
+# empty too and every flag below comes from a setting or the Launch Profile.
+args = []
+[launch.env]
+# `serve-docker.sh`'s own `-e GPU_MAX_HW_QUEUES=1` (also already the image's own
+# Dockerfile `ENV`, for every RDNA4 launcher here; set explicitly so it survives even if
+# the image default ever changes).
+GPU_MAX_HW_QUEUES = "1"
+# `server.py`'s `command()` reads this to name the served model
+# (`os.environ.get('PAITON_SERVED_MODEL', 'inkling-2-mini')`); no CLI flag sets it.
+# `{name}` is the Launch Profile name, per docs/dev/engine-manifests.md's placeholder table.
+PAITON_SERVED_MODEL = "{name}"
+# Redirects the image's own cache locations (Dockerfile `ENV HF_HOME=/models/cache/huggingface
+# HF_HUB_CACHE=/models/cache/huggingface/hub XDG_CACHE_HOME=/models/cache
+# VLLM_CACHE_ROOT=/models/cache/vllm`) off `/models` (the Model Library's own mount,
+# which `[launch.container].state_dir` below can't point at) and onto the state_dir.
+HF_HOME = "/opt/paiton/state/huggingface"
+HF_HUB_CACHE = "/opt/paiton/state/huggingface/hub"
+XDG_CACHE_HOME = "/opt/paiton/state"
+VLLM_CACHE_ROOT = "/opt/paiton/state/vllm"
+
+[launch.container]
+unconfined_seccomp = true
+# The disk-cache tier's private /dev/shm (`--extend-cache disk`, out of scope here) is
+# the only thing that needs a non-default shm_size; the default mode never sets
+# `--ipc=private`, so no `shm_size_bytes` override is declared.
+# A folder of its own (not `/models`, the Model Library's own mount); the `[launch.env]`
+# above points the image's own HF/XDG/vLLM cache variables here instead of their
+# Dockerfile defaults under `/models/cache`, so the self-fetch above
+# ("Known, documented gap") is still cached across restarts, same intent as
+# `serve-docker.sh`'s own `-v "$cache:/models/cache"`.
+state_dir = "/opt/paiton/state"
+# The image's own Dockerfile declares `VOLUME /models/cache` (same path the `[launch.env]`
+# redirect above steers the app away from, but the image's VOLUME fires regardless of
+# env vars). `/models` is Dalinar's own read-only Library bind, so without this, Podman's
+# anonymous-volume mountpoint for `/models/cache` needs a `mkdir` the read-only bind
+# refuses, and the container never starts ("runc create failed ... Read-only file
+# system"). Dalinar pre-creates this as an empty folder in the Library root instead.
+reserve_library_subpaths = ["/models/cache"]
+
+[launch.health]
+# The image's own HEALTHCHECK (Dockerfile): `GET http://127.0.0.1:8042/health`, the
+# vLLM OpenAI server's own route (same citation as paiton-flashnext.toml's `/health`;
+# this image also runs `vllm.entrypoints.openai.api_server`).
+path = "/health"
+expect_status = 200
+interval_ms = 5000
+# The image's own HEALTHCHECK start-period is 30 minutes (Dockerfile:
+# `--start-period=30m`); the first start also downloads the pinned weights (20.2 GB)
+# and the drafter (1.0 GB) over the network (the gap noted above), so keep the same
+# margin here.
+startup_timeout_s = 1800
+
+[[settings]]
+id = "context_length"
+name = "Context length"
+description = "Longest conversation the Engine serves. Default mode's own ceiling is 1,048,576 tokens on a 32 GB card (README 'Run': vLLM sizes the cache from the free VRAM at start, server.py's MAX_MODEL_LEN = 'auto'). On a 16 GB card (RX 9070/9070 XT; the owner's RX 9060 XT is unverified, spec) `server.py`'s own small_card() path auto-detects the short VRAM and would cap this at 65,536 tokens with one request at a time on its own (README '16 GB cards') — but this setting always sends an explicit --max-model-len, which overrides that auto-detect every time a Profile is saved. On a 16 GB card, set this to 65,536 by hand; the Engine does not scale it down for you once a value is set here."
+tier = "basic"
+type = "integer"
+min = 1024
+max = 1048576
+step = 1024
+default = 1048576
+unit = "tokens"
+role = "context_length"
+args = ["--max-model-len", "{value}"]
+
+[[settings]]
+id = "kv_cache_dtype"
+name = "KV cache format"
+description = "Format of the cache of the model's eight full-attention passes (the sliding-window passes always stay bf16). kv4 holds the full 1,048,576-token context; fp8 holds 558,496; bf16 holds 279,248 (README 'Context per cache format')."
+tier = "advanced"
+type = "enum"
+default = "kv4"
+args = ["--kv-cache", "{value}"]
+options = [
+  { value = "kv4", label = "4-bit (kv4; the Engine's default)", bytes_per_element = 0.5 },
+  { value = "fp8", label = "8-bit (fp8)", bytes_per_element = 1.0 },
+  { value = "bf16", label = "16-bit (bf16)", bytes_per_element = 2.0 },
+]
+
+# Speculative decoding, on by default: DFlash2, a third-party drafter checkpoint
+# (`server.py`'s DEFAULT_DRAFTER = 'dflash2'; `--drafter dspark` or `--no-drafter`
+# pick another, out of scope here). vLLM's own method name for both of this Engine's
+# drafters is "dspark" (`server.py`'s DRAFTER/DFLASH2 dicts: `'method': 'dspark'`).
+[[speculative_methods]]
+id = "dflash2"
+kind = "dspark"
+name = "DFlash2 (the Engine's default drafter)"
+drafter = "separate"
+needs_drafter = true
+recommended = true
+builds = ["rocm"]
+# `--drafter dflash2` is the literal flag that selects it (already the CLI default,
+# argparse `choices=('dspark', 'dflash2'), default=DEFAULT_DRAFTER`; sent explicitly
+# so a saved Profile always says which drafter it picked).
+args = ["--drafter", "dflash2"]
+# `{drafter_dir}` is the Drafter's own folder inside the container
+# (docs/dev/engine-manifests.md placeholder table): vLLM's `--speculative-config`
+# `model` field is a model DIRECTORY (`SpeculativeConfig`'s own HF-repo-or-local-dir
+# validation needs a `config.json` next to the weights, not a bare weight-file path —
+# the folder also holds `model.safetensors`, `format = "safetensors"` above having
+# fetched both). `server.py`'s command() renders this as one JSON object, so the
+# Drafter's path rides inside `drafter_args` rather than a second, conflicting
+# `--speculative-config` flag of plain `args`.
+drafter_args = ["--speculative-config", "{{\"method\": \"dspark\", \"model\": \"{drafter_dir}\", \"num_speculative_tokens\": 7, \"num_speculative_tokens_per_batch_size\": [[1, 1, 5], [2, 4, 4]], \"draft_sample_method\": \"probabilistic\"}}"]
+
+[multi_device]
+# One card only: server.py plans for "the one with the least free VRAM" when the
+# container sees more than one and never splits a Model across them (README "Run").
+supported = false
+
+[[paired_models]]
+id = "inkling-2-mini-paiton"
+name = "Inkling 2 Mini (Paiton, safetensors)"
+# The same Model Family id unsloth.toml's own Inkling 2 Mini Paired Models use
+# (crates/dalinar/engines/unsloth.toml, `family = "Inkling-2-Mini"`) — different
+# weights (the publisher's original safetensors checkpoint, not a GGUF quant), same
+# Family, so the Library groups them without implying they're the same file.
+family = "Inkling-2-Mini"
+# The HF config's `architectures` is `Inkling2LoopForConditionalGeneration`
+# (huggingface.co/thinkingmachines/Inkling-2-Mini/blob/7a67ae2/config.json) and its
+# `model_type` is `inkling2_loop` — the same id unsloth.toml already lists in its
+# `model_architectures` for this Family, reused here for consistency.
+architecture = "inkling2_loop"
+format = "safetensors"
+support_level = "beta"
+builds = ["rocm"]
+# The whole repo at `main`: the owner asked these download buttons to always fetch
+# whatever is currently published, rather than a pinned commit — pinning these two
+# fast-moving third-party repos kept going stale (the pinned commit stopped being what
+# `path`/the repo's current layout actually has), breaking the download outright where
+# an ad-hoc Discover search of the same repo (which always reads current `main`) kept
+# working. Every file is still verified against the repo's own git/LFS metadata at
+# whatever `main` is at download time (docs/dev/engine-manifests.md, huggingface
+# source). Includes the model file (19.5 GB) and the draft head file `mtp.safetensors`
+# (0.6 GB; used only by `--drafter dspark`, out of scope here, but part of the same
+# repo either way).
+source = { kind = "huggingface", repo = "thinkingmachines/Inkling-2-Mini", revision = "main" }
+# The default drafter's own checkpoint (`checkpoint.lock.json` "drafters.dflash2"): a
+# third-party repository, Apache-2.0, fetched at `main` for the same reason as the main
+# Paired Model above. Its repo has no root `SHA256SUMS` (so it can't use the
+# safetensors Paired Model's whole-repo download path), but vLLM needs its small
+# `config.json` (1,311 bytes) alongside the weight file to recognize the folder as a
+# model directory — `format = "safetensors"` below has Dalinar fetch both into the
+# Drafter's folder, not just `path`'s weight file.
+drafters = [
+  { id = "dflash2-inkling-2-mini", name = "DFlash2 drafter for Inkling 2 Mini", speculative_method = "dflash2", format = "safetensors", source = { kind = "huggingface", repo = "incoai/Inkling-2-Mini-DFlash2", path = "model.safetensors", revision = "main" } },
+]
+
+[designed_offload]
+enabled = false
+
+[vision]
+# The model's vision tower is baked into the main safetensors checkpoint (HF config.json
+# `vision_config`), not a separate projector file Dalinar's generic `{vision_projector}`
+# mechanism could point at; default mode turns it on unconditionally on a 32 GB card and
+# off by default on a 16 GB one (`--vision` turns it back on there, README '16 GB
+# cards'). Neither is a Dalinar Vision Projector, so left unmodeled here rather than
+# forcing it into a mechanism that doesn't fit; real image-input behavior is for the
+# real-hardware ticket to confirm, not this one.
+supported = false
+
+[models]
+formats = ["safetensors"]
+
+[footprint]
+# Sources (all from the real v1.4.0 docs, 2 Dec 2026):
+#  - `checkpoint.lock.json`: model file 19,526,019,168 bytes + draft head
+#    `mtp.safetensors` 635,801,416 bytes = 20,161,820,584 bytes (the README's own
+#    "pinned weights (20.2 GB)"); the DFlash2 drafter checkpoint is 989,976,927 bytes
+#    (the README's "the drafter (1.0 GB)"), counted as the Drafter's own weights by the
+#    Footprint Estimator (docs/dev/engine-manifests.md "Speculative Methods and
+#    Drafters"), not here.
+#  - README "What it runs": "the input embedding table (0.86 GiB) stays in pinned
+#    system memory" — `server.py` sets `PAITON_INK2_HOST_EMBED=1` unconditionally for
+#    every card size, so this is always pinned, never on a card.
+#  - README "What it runs": "the launcher keeps 1 GiB of the card free of PyTorch's
+#    allocator" after warm-up (`server.py`'s VRAM_HEADROOM_MIB = 1024, also the
+#    Dockerfile/README's documented default).
+# Not counted, and why (the 16 GB expert-offload split spec's Implementation Decisions
+# flags as not fitting this schema cleanly):
+unsourced = [
+  "the 16 GB card's expert-offload host-RAM copies: README 'Host memory' measures 14.59 GiB of expert copies plus the 0.86 GiB embedding above, but only on a 16 GB card short of VRAM (server.py's small_card() path) — the same rocm Build also serves 32 GB R9700s, where server.py never pins those copies, so this schema's single vram_overhead_bytes/ram_overhead_bytes split cannot state one number true for both; the real number on the owner's own 16 GB gfx1200 card is ticket 02's to measure",
+  "the compute buffer (server.py's STEP_WS_GIB table sizes the prefill step workspace per forward-pass chunk size, not as this schema's base_bytes + per-setting terms; not reduced to that shape here)",
+  "any per-Device engine overhead beyond the documented 1 GiB VRAM headroom and 0.86 GiB embedding (no further breakdown in the README)",
+]
+vram_overhead_bytes = 1073741824
+ram_overhead_bytes = 0
+host_model_bytes = 923748352
+
+[footprint.context_cache]
+scaling = "model_kv"
+cache_type_settings = ["kv_cache_dtype"]
+
+[upstream_check]
+kind = "registry_tag"
+reference = "ghcr.io/eliovp/paiton-vllm-plugin"

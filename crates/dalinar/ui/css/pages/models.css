@@ -1,0 +1,118 @@
+/* Model pages: Library, Discover, Downloads. */
+.page-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.page-head h1 { margin: 0; }
+.page-head .summary { color: var(--parchment-muted); font-size: 12.5px; }
+
+.family-list { display: flex; flex-direction: column; gap: 18px; }
+.family-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.family-head h2 { margin: 0; }
+.family-head .family-id { color: var(--parchment-muted); font-size: 12px; }
+.family-head .family-usage { margin-left: auto; color: var(--parchment-muted); font-size: 12.5px; }
+
+.model-name { font-weight: 600; word-break: break-word; }
+.model-sub { color: var(--parchment-muted); font-size: 12px; }
+.search-row { display: flex; gap: 8px; max-width: 720px; }
+.search-row .input { flex: 1; }
+
+.progress { min-width: 160px; }
+.progress .bar { height: 8px; }
+.progress .meter-row { display: flex; justify-content: space-between; color: var(--parchment-muted); font-size: 12px; margin-top: 4px; }
+.row-error { color: var(--crimson); font-size: 12px; margin-top: 4px; }
+
+/* Wide tables scroll inside their section, not the whole page. */
+.table-wrap { overflow-x: auto; }
+.row-error { overflow-wrap: anywhere; max-width: 48ch; }
+
+/* Downloads: per-row controls and help links. */
+.row-actions { display: inline-flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+.row-actions .btn.danger { padding: 4px 10px; font-size: 12px; font-weight: 400; }
+.row-help { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; margin-top: 4px; }
+.gated-note { display: block; color: var(--parchment-muted); font-size: 11.5px; margin-top: 3px; }
+
+/* The Library's own notice: a deletion answered, or refused until confirmed. */
+.library-notice { margin-bottom: 12px; }
+.library-notice.ok { border-color: var(--storm-500); }
+.library-notice.ok::before { content: "\2714  "; color: var(--storm-300); }
+
+/* Compatibility (08): options the service can't pair are greyed out with
+   the reason, never hidden. */
+.family-compat { margin-top: 12px; }
+.compat-box { margin-top: 12px; }
+.compat-title { font-size: 13px; margin: 0 0 6px; }
+.compat-list { list-style: none; margin: 0; padding: 0; }
+.compat-option { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; }
+.compat-name { font-weight: 600; }
+.compat-reason { color: var(--parchment-muted); font-size: 12px; }
+.compat-incompatible { opacity: .6; }
+.compat-builds { list-style: none; margin: 2px 0 0; padding: 0 0 0 14px; font-size: 12px; }
+
+/* Model Source (EC-01): a chip naming where a Model's bytes came from,
+   and the source Discover searches. Its name is text, never color alone,
+   and it is never dimmed: the source is information, not a status. */
+.source-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: var(--border-subtle);
+  border-radius: 9px;
+  color: var(--parchment);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.source-cell { white-space: nowrap; }
+.source-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; }
+.source-pick { font-weight: 400; }
+/* Stormlight marks the source in play; its label reads "Model Source:". */
+.source-pick.selected { border-color: var(--storm-500); background: var(--storm-700); color: var(--parchment); }
+
+/* Conversions (28): one card per conversion under the download queue. */
+#conversions { margin-top: 24px; }
+.conversion { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.conversion-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.conversion-line { color: var(--parchment-muted); font-size: 12px; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.conversion .row-error { max-width: none; white-space: pre-wrap; margin: 0; }
+.conversion-prompt p { margin: 0 0 6px; }
+
+/* ui-polish-09: two-level collapse. Family sections start collapsed —
+   .family-body (table + Family-level Engines box) stays hidden until the
+   toggle flips data-collapsed. Each Model row starts collapsed: the
+   `.model-detail` row holding the per-Model "Runs on" list is hidden until
+   the row's toggle flips aria-expanded. */
+.family[data-collapsed="true"] .family-body { display: none; }
+.family-toggle {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; width: 100%;
+  margin: 0 0 8px; padding: 0; background: none; border: none; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.family-toggle .family-name { font-size: 18px; font-weight: 600; }
+.family-toggle .family-id { color: var(--parchment-muted); font-size: 12px; font-weight: 400; }
+.family-toggle .family-usage { margin-left: auto; color: var(--parchment-muted); font-size: 12.5px; }
+.family-toggle .family-caret { color: var(--parchment-muted); transition: transform .12s ease; }
+.family-toggle[aria-expanded="true"] .family-caret { transform: rotate(90deg); }
+.model-toggle {
+  background: none; border: none; color: var(--parchment-muted); cursor: pointer;
+  font: inherit; padding: 0 6px 0 0; transition: transform .12s ease;
+}
+.model-toggle[aria-expanded="true"] { transform: rotate(90deg); color: var(--parchment); }
+.model-detail[hidden] { display: none; }
+.model-detail td { padding: 4px 10px 14px; background: var(--leather-900, #161c23); border-top: none; }
+.model-detail .compat-box { margin-top: 4px; }
+
+/* ui-polish-10: Discover three-level collapse + scoped sort.
+   Family (collapsed) → series (collapsed) → exact file rows. */
+.family-body { display: flex; flex-direction: column; gap: 12px; }
+.series { padding-left: 18px; border-left: 1px solid var(--leather-800, #1e262e); }
+.series[data-collapsed="true"] .series-body { display: none; }
+.series-toggle {
+  display: flex; align-items: baseline; gap: 10px; width: 100%;
+  margin: 0 0 6px; padding: 4px 0; background: none; border: none; color: inherit;
+  font: inherit; font-size: 14px; cursor: pointer; text-align: left;
+}
+.series-toggle .series-name { font-weight: 600; }
+.series-toggle .series-usage { margin-left: auto; color: var(--parchment-muted); font-size: 11.5px; }
+.series-toggle .family-caret { color: var(--parchment-muted); transition: transform .12s ease; }
+.series-toggle[aria-expanded="true"] .family-caret { transform: rotate(90deg); }
+.table th.sortable { cursor: pointer; user-select: none; }
+.table th.sortable:hover { color: var(--parchment); }
+.table th.sortable.sorted { color: var(--parchment); font-weight: 600; }

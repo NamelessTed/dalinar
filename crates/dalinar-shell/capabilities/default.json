@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The Dalinar window shows the local service's web UI; no IPC is used.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

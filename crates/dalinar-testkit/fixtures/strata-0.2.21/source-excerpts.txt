@@ -1,0 +1,42 @@
+d46f5f268f8ed797e83a5c63a69bffbd7a581cf6
+0.1.67
+
+== setup.py (Qwen3.6, install_own_path)
+    if a.rope_scaling or a.rope_scale or a.resident_budget_gib is not None or a.low_ram not in (None, "auto"):
+        warn(f"--rope-scaling / --resident-budget-gib / --low-ram are Flash-Next settings: {fam['title']} "
+             "does not use them")
+    kv = a.kv if a.kv in ("fp32", "fp16", "fp8", "fp4") else None   # q36's own --kv widths; Flash-Next's int8/q4_0/k8v4 do not apply here
+    if a.kv and kv is None:
+        warn(f"--kv {a.kv} is a Flash-Next memory format: {fam['title']} takes fp32, fp16, fp8 or fp4 - kept at its default (fp32)")
+    folder = Path(a.gguf_dir) if a.gguf_dir else Path(a.models_dir) / tag
+== setup.py (Hy4-Flash)
+setup.py:9909:        warn(f"--rope-scaling / --resident-budget-gib / --low-ram are Flash-Next settings: {fam['title']} "
+setup.py:10329:        warn(f"--rope-scaling / --kv / --resident-budget-gib / --low-ram are Flash-Next settings: {fam['title']} does not use them")
+== strata_control/setup_config.py (Flash-Next)
+        # most-used experts outside VRAM pinned within RAM less 17 GB (24 on a unified-memory GPU), the rest read from experts.bin.
+        # When host RAM is very small (rb <= 0), switch cleanly to GPU+SSD Only (--ssd-experts: bounded 1-2 GiB DMA ring, 0 swap).
+        rb = resident_budget_gib(model, ram, uma=gpu_uma)
+        if rb <= 0:
+            args += ["--ssd-experts"]
+            ok(f"GPU+SSD streaming mode: {model}'s cold experts stream directly from SSD through a bounded pinned DMA ring (0 swap)")
+        else:
+            args += ["--resident-budget-gib", str(rb)]
+            work_budget = resident_budget_gib(model, ram, uma=gpu_uma, work=True)
+== strata_cli/launch/settings.py
+KV_MODES = ("int8", "q4_0", "k8v4", "fp16", "fp8", "k8v8")
+INKLING_KV_MODES_CUDA = ("fp16", "fp8", "k8v8", "k8v4")
+INKLING_KV_MODES_SAFE = ("fp16", "fp8")        # #6681: HIP/Metal/SYCL support fp16 and fp8 only (k8v4/k8v8 OOM on HIP)
+
+
+def inkling_kv_modes(backend: str | None = None) -> tuple[str, ...]:
+    """KV cache formats supported by strata-inkling for `backend` (fp16/fp8 on HIP/Metal/SYCL; fp16/fp8/k8v8/k8v4 on CUDA)."""
+    return INKLING_KV_MODES_SAFE if str(backend or "").strip().lower() in ("hip", "metal", "sycl") else INKLING_KV_MODES_CUDA
+== strata_cli/launch/params.py (PLAIN, tag v0.2.22)
+    "--expert-cache": "How many of the model's experts stay in graphics memory (auto picks the most that fit your card).",
+    "--prefill": "How many prompt tokens are read in one go (auto picks for your card).",
+    "--kv-resident": "How much of the conversation memory stays in graphics memory.",
+    "--vram-reserve-mib": "Graphics memory (in MiB) kept free for other programs.",
+== docs/QWEN36.md (tag v0.2.22, "Prompt chunk")
+| Hybrid mode | 2048; 1024 or 512 on a card with 7.5 or 5.5 GiB free |
+`--prefill 512` (or `STRATA_Q36_CHUNK=512`) gives the 512 size, and then the text is the base engine's, bit
+for bit.

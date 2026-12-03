@@ -1,0 +1,192 @@
+/* Shared components. Page-specific styles go in css/pages/<page>.css. */
+
+/* Buttons */
+.btn {
+  background: var(--leather-700);
+  color: var(--parchment);
+  border: var(--border-subtle);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.btn:hover:not(:disabled) { border-color: var(--gold-500); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn.primary { background: var(--gold-500); color: var(--leather-950); border-color: var(--gold-500); font-weight: 600; }
+.btn.danger {
+  background: transparent;
+  color: var(--crimson);
+  border: 1px solid var(--crimson);
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Address chip (Gateway URL) */
+.addr {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  background: var(--leather-700);
+  border: var(--border-subtle);
+  padding: 3px 4px 3px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--storm-300);
+}
+.addr button {
+  background: none;
+  border: 0;
+  color: var(--parchment-muted);
+  cursor: pointer;
+  padding: 0 4px;
+  font: inherit;
+}
+.addr button:hover { color: var(--storm-300); }
+
+/* Cards: gold rule outside, a thin Stormlight line inside. */
+.card {
+  background: var(--leather-800);
+  border: var(--border-subtle);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: inset 0 0 0 3px var(--leather-800), inset 0 0 0 4px var(--storm-700-a55);
+}
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+/* Medallion: gold ring round a blue glyph. */
+.medallion {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid var(--gold-500);
+  display: grid;
+  place-items: center;
+  background: var(--leather-950);
+  color: var(--storm-300);
+  font-size: 14px;
+}
+
+/* Meter bar (VRAM, RAM). Segments are <i> children with a width. */
+.bar {
+  height: 12px;
+  background: var(--leather-950);
+  border: var(--border-divider);
+  border-radius: 3px;
+  display: flex;
+  overflow: hidden;
+}
+.bar i { display: block; height: 100%; background: var(--storm-500); }
+.bar i.secondary { background: var(--storm-700); }
+
+/* Badges. Status is never color-only: always include a label. */
+.badge {
+  display: inline-block;
+  border: 1px solid var(--gold-500);
+  color: var(--gold-300);
+  font-size: 10.5px;
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 9px;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  vertical-align: middle;
+}
+/* The plain gold badge is reserved for Support Level "beta". */
+.badge.muted { border-color: var(--leather-600); color: var(--parchment-muted); }
+.badge.info { border-color: var(--storm-300); color: var(--storm-300); }
+
+/* Status: dot + label. */
+.status { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--parchment-muted); }
+.status.ready .dot { background: var(--storm-500); box-shadow: 0 0 8px var(--storm-300); }
+.status.busy .dot { background: var(--storm-300); animation: pulse 1.2s infinite; }
+.status.warn { color: var(--ember); } .status.warn .dot { background: var(--ember); }
+.status.error { color: var(--crimson); } .status.error .dot { background: var(--crimson); }
+.status.off { color: var(--parchment-muted); opacity: .7; }
+@keyframes pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .status.busy .dot { animation: none; } }
+
+.warn-text { color: var(--ember); }
+.error-text { color: var(--crimson); }
+
+/* Empty state / placeholder, framed by a thin gold arch. */
+.empty {
+  border: var(--border-subtle);
+  border-radius: 120px 120px var(--radius) var(--radius);
+  padding: 36px 24px 28px;
+  text-align: center;
+  color: var(--parchment-muted);
+  max-width: 520px;
+}
+.empty h2 { margin-bottom: 6px; }
+
+/* Error banner */
+.banner {
+  border: 1px solid var(--crimson);
+  color: var(--parchment);
+  background: var(--leather-800);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+}
+.banner::before { content: "\2716  "; color: var(--crimson); }
+
+/* Tables (docs/design/mockup-dashboard.html). */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--leather-800);
+  border: var(--border-subtle);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.table th {
+  font-family: var(--font-heading);
+  font-weight: 500;
+  color: var(--gold-500);
+  font-size: 11.5px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  text-align: left;
+  padding: 9px 12px;
+  border-bottom: var(--border-subtle);
+  background: var(--leather-900);
+}
+.table td { padding: 9px 12px; border-bottom: 1px solid var(--leather-700); vertical-align: middle; }
+.table tr:last-child td { border-bottom: 0; }
+.table .right { text-align: right; }
+
+/* Form inputs */
+.input {
+  background: var(--leather-700);
+  color: var(--parchment);
+  border: var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font: inherit;
+  min-width: 0;
+}
+.input:focus-visible { border-color: var(--storm-300); }
+.input::placeholder { color: var(--parchment-muted); }
+.field { display: flex; gap: 8px; align-items: center; }
+.field .input { flex: 1; }
+
+/* Why nothing in the Library runs on this Engine (33): rendered by the
+   shared js/models/compatibility.js, so it lives in the shared sheet — the
+   Engines page, the Launch Profiles page (which loads instances.css) and the
+   Models pages all get it from here. */
+.compat-library-note { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 8px; font-size: 13px; }
+
+/* A deletion the user confirms first (14): the Launch Profiles it would break,
+   listed, with the buttons that answer it. */
+.banner.deletion-warning { border-color: var(--ember); }
+.banner.deletion-warning::before { content: "\26A0  "; color: var(--ember); }
+.deletion-list { margin: 6px 0 0; padding-left: 20px; }
+.deletion-actions { display: flex; gap: 8px; margin-top: 10px; }

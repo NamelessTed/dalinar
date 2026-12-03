@@ -1,0 +1,456 @@
+# Engine Manifest: Paiton (Eliovp), the Paiton vLLM plugin for AMD RDNA4.
+# Schema: crates/dalinar/src/catalog/manifest.rs; guide: docs/dev/engine-manifests.md.
+# Decisions: docs/adr/0013-paiton-separate-engine-with-view-setup-step.md;
+# spec: .scratch/paiton-engine/spec.md.
+#
+# Pinned to the 29 Nov 2026 release `qwen38-flashnext-rocm10-vllm029-20261129-k5-v1`
+# (source repo Eliovp-BV/paiton-vllm-plugin, tag of the same name). The image is
+# Paiton's own published container (ADR-0004); the digest is the registry's
+# Docker-Content-Digest for that tag, probed read-only on ghcr.io on 2026-11-29
+# (anonymous pull token, manifest HEAD; the image was NOT pulled). download_bytes
+# is the sum of the 86 layers of the linux/amd64 platform manifest
+# (sha256:64474ac5…, 22,082,238,556 bytes).
+#
+# Support Level beta: tested by its authors on two R9700 (gfx1201) cards only.
+# One Build, and only for two R9700 Devices: `device_counts = [2]` (the
+# Compatibility Resolver answers "needs exactly two Devices that run it").
+#
+# The `[launch]`, settings and footprint sections here are a first cut, NOT yet
+# checked against a run: the published launch (native 3-bit mode, its env and
+# engine args, the Setup Step's weight view) is ticket 04/05's work and replaces
+# them. The footprint numbers are sourced (ticket 08, cited in its section; what
+# the sources don't give is in its `unsourced`, shown as not counted). `error_markers` and
+# `vram_oom_markers` are deliberately empty: they must come from a real Paiton
+# log, which needs the image (ticket 01's unticked criterion).
+
+schema_version = 1
+
+[engine]
+id = "paiton-flashnext"
+name = "Paiton"
+description = "Qwen3.8 Flash Next on AMD RDNA4 through the Paiton vLLM plugin: the 3-bit native worker across two Radeon AI PRO R9700 cards, tensor parallel 2."
+homepage = "https://github.com/Eliovp-BV/paiton-vllm-plugin"
+support_level = "beta"
+
+[[builds]]
+id = "rocm"
+name = "ROCm (gfx1201, two R9700)"
+version = "qwen38-flashnext-rocm10-vllm029-20261129-k5-v1"
+gpu_stack = "rocm"
+gpu_architectures = ["gfx1201"]
+# The Build runs only with exactly two Devices that run it (two R9700s);
+# one R9700 or any other Device leaves it unavailable, with the reason.
+device_counts = [2]
+image = { reference = "ghcr.io/eliovp/paiton-vllm-plugin:qwen38-flashnext-rocm10-vllm029-20261129-k5-v1", digest = "sha256:1dbfaba0c47c7795b0569eb9510bf767366b891237eaee475f5bb908096c4ae2", download_bytes = 22082238556 }
+# HIP numbers the two cards ROCm0 and ROCm1 in KFD (PCI) order.
+device_name = "ROCm{index}"
+# Visible Devices (ticket 05): the container gets only the chosen cards, numbered in the
+# order the Profile lists them (`{device_indices}`). The launcher masks ROCR for every
+# process and the executor restores PAITON_FN_GPU_MASK before hipInit (modes.json
+# `native.mask_invalid` = 99,98; launch-flashnext.py native_apply).
+env = { PAITON_FN_GPU_MASK = "{device_indices}", ROCR_VISIBLE_DEVICES = "99,98", HIP_VISIBLE_DEVICES = "0,1", CUDA_VISIBLE_DEVICES = "0,1" }
+
+[launch]
+api = "openai"
+port = 8000
+# The published native 3-bit decode mode: modes.json `3bit-mtp-native` (the
+# configuration of `--mode decode --fn-worker native`), release
+# qwen38-flashnext-rocm10-vllm029-20261129-k5-v1, models/Qwen3.8-Flash-Next/modes.json
+# and launch-flashnext.py (native_apply, the container command at the end of main()).
+# Its values, as this file renders them:
+#  - env: the mode's `env` and its `native.env_native` (later wins), the common
+#    `host_pools.env` (HSA_USERPTR_FOR_PAGED_MEM=0: the GTT pools the mode is measured
+#    with; the Host Check (ticket 07) warns when the GTT is short), and the launcher's
+#    container variables (VLLM_CACHE_ROOT, HF_HUB_OFFLINE, HOME, USER, LOGNAME).
+#    PAITON_FN_NATIVE_LOG is the Engine's state folder (the launcher mounts a log
+#    folder there). ROCR/HIP/CUDA_VISIBLE_DEVICES and PAITON_FN_GPU_MASK are the Build's
+#    env (the Device list the container actually gets).
+#  - args: the mode's engine_args, minus what the settings, the speculative method and
+#    the Split Mode add (--max-model-len, --speculative-config, --tensor-parallel-size);
+#    plus `native.engine_args_native` (--enforce-eager) and the worker class.
+#  - The entrypoint: the launcher's container command. It seeds the compile cache on
+#    the first start, writes the two interpreter-start hooks the launcher mounts
+#    (native guard, fnadmit; PAITON_FN_NATIVE=1 and PAITON_FN_ADMIT=finish are set)
+#    into the image's site-packages, then runs the vLLM OpenAI server.
+#  - Not in this mode (kept at the mode's values): prefix caching off; no vision.
+entrypoint = ["bash", "-c", '''
+set -eu
+# the launcher's first-start cache seed (the image's compile cache into an empty /cache)
+if [ -d /opt/paiton/cache-seed/a8 ] && [ -z "$(ls -A /cache 2>/dev/null)" ]; then cp -a /opt/paiton/cache-seed/a8/. /cache/; fi
+mkdir -p /cache/native-log
+# the launcher's two interpreter-start hooks (its NATIVE_GUARD_PTH and ADMIT_PTH), in site-packages
+SP=/usr/local/lib/python3.12/dist-packages
+cat > "$SP/zzzz_paiton_fn_native_guard.pth" <<'PTH'
+import os; os.environ.get('PAITON_FN_NATIVE', '0') == '1' and __import__('paiton_vllm_plugin.flashnext.fnguard')
+PTH
+cat > "$SP/zzzzz_paiton_fn_admit.pth" <<'PTH'
+import os, sys; os.environ.get('PAITON_FN_ADMIT', 'off') != 'off' and (os.path.exists('/usr/local/lib/python3.12/dist-packages/paiton_vllm_plugin/flashnext/fnadmit.py') and __import__('paiton_vllm_plugin.flashnext.fnadmit') or sys.stderr.write('[fnadmit] admission timing off: no fnadmit module in this image\n'))
+PTH
+exec python3 -m vllm.entrypoints.openai.api_server "$@"
+''', "paiton"]
+args = [
+  "--model", "/models/view",
+  "--tokenizer", "/models/view",
+  "--dtype",
+  "bfloat16",
+  "--max-num-seqs",
+  "8",
+  "--max-num-batched-tokens",
+  "2048",
+  "--kv-cache-memory-bytes",
+  "4831838208",
+  "--no-enable-prefix-caching",
+  "--language-model-only",
+  "--reasoning-parser",
+  "qwen3",
+  "--enable-auto-tool-choice",
+  "--tool-call-parser",
+  "qwen3_xml",
+  "--seed",
+  "0",
+  "--enforce-eager",
+  "--worker-cls", "paiton_vllm_plugin.flashnext.fnworker.PaitonFNWorker",
+  "--served-model-name", "{name}",
+  "--host", "0.0.0.0",
+  "--port", "{port}",
+]
+[launch.env]
+GPU_MAX_HW_QUEUES = "2"
+HF_HUB_OFFLINE = "1"
+HOME = "/tmp"
+HSA_USERPTR_FOR_PAGED_MEM = "0"
+LOGNAME = "paiton"
+NCCL_PROTO = "Simple"
+PAITON_FN_A4 = "1"
+PAITON_FN_A4_SAMPLED = "1"
+PAITON_FN_A5 = "sample"
+PAITON_FN_ADMIT = "finish"
+PAITON_FN_ADMIT_MARGIN_MS = "5"
+PAITON_FN_ASYNC = "1"
+PAITON_FN_ATTEND_FUSE = "0"
+PAITON_FN_BIND_SKINNY = "1"
+PAITON_FN_CARD_BUDGET_GIB = "31.55"
+PAITON_FN_DRAFT_FUSED = "1"
+PAITON_FN_DRAFT_PREP_FUSED = "1"
+PAITON_FN_DROP_DEAD_ROWS = "1"
+PAITON_FN_EARLY_EMIT = "1"
+PAITON_FN_EARLY_TOKENS = "1"
+PAITON_FN_FNEXEC_LIB = "/opt/paiton/runtime/fnexec-k5/libpaiton_fnexec.so"
+PAITON_FN_GDN_ANCHOR = "1"
+PAITON_FN_GDN_PF_FUSED = "1"
+PAITON_FN_GDN_PF_NATIVE = "1"
+PAITON_FN_GDN_PF_RS = "1"
+PAITON_FN_GDN_RS_FMA = "0"
+PAITON_FN_GDN_RS_NATIVE = "1"
+PAITON_FN_GUARD = "enforce"
+PAITON_FN_HC_CHAIN = "1"
+PAITON_FN_HC_FUSE = "1"
+PAITON_FN_HC_V3A = "1"
+PAITON_FN_HOST_LAYOUT = "pinned"
+PAITON_FN_KV_LEASE = "off"
+PAITON_FN_MALL_PF = "d1:mlp:4:41,d2:mlp:4,d3-8:win:4"
+PAITON_FN_MIXERS_PATH = "/opt/paiton/runtime/fn-mixers-k5/fn_mixers.so"
+PAITON_FN_MODE_NAME = "3bit"
+PAITON_FN_MOE_FIN = "1"
+PAITON_FN_MOE_FIN_MAX_M = "8"
+PAITON_FN_MOE_FUSED = "1"
+PAITON_FN_MOE_GRAPH = "1"
+PAITON_FN_MOE_HC_FUSE = "1"
+PAITON_FN_MOE_PF_DOWN_FUSED = "1"
+PAITON_FN_MOE_PF_GLUE = "1"
+PAITON_FN_NATIVE = "1"
+PAITON_FN_NATIVE_GDN = "1"
+PAITON_FN_NATIVE_HC = "1"
+PAITON_FN_NATIVE_LOG = "/cache/native-log"
+PAITON_FN_NATIVE_PLE_CONV = "1"
+PAITON_FN_NATIVE_QSA = "all"
+PAITON_FN_NATIVE_QSA_MTP = "1"
+PAITON_FN_NATIVE_SHARED = "1"
+PAITON_FN_NATIVE_TRUNK = "2"
+PAITON_FN_PF_MALL = "2"
+PAITON_FN_PF_MALL_SET = "all"
+PAITON_FN_PF_MIXED_MTP = "1"
+PAITON_FN_PF_R2 = "1"
+PAITON_FN_PF_R2_MIXED = "1"
+PAITON_FN_PF_RS_LL = "1"
+PAITON_FN_PLACEMENT = "counts:/models/ck/common/routing-counts.json"
+PAITON_FN_PLE_GATHER_AR = "1"
+PAITON_FN_PLE_LEAN_PREFILL = "1"
+PAITON_FN_PLE_PREFILL = "1"
+PAITON_FN_PLE_PREFILL_RS = "1"
+PAITON_FN_PLE_QSL_PAD = "1"
+PAITON_FN_PLE_RS = "1"
+PAITON_FN_PREFILL_AR = "native"
+PAITON_FN_QSA_DENSE = "1"
+PAITON_FN_RECOVERSSM = "1"
+PAITON_FN_ROPE_TRIM = "1"
+PAITON_FN_ROUTE_PLAN = "1"
+PAITON_FN_RUNTIME_DIR = "/opt/paiton/runtime-k5"
+PAITON_FN_SCORE_LAYOUT = "3"
+PAITON_FN_SPEC_HOST = "0.9,0.9"
+PAITON_FN_SPEC_K = "4,3,3,3,3,3,3,3"
+PAITON_FN_SPEC_STATE_FIX = "1"
+PAITON_FN_SPHC = "2"
+PAITON_FN_STEP_PREP = "1"
+PAITON_FN_SUBCHUNK = "4"
+PAITON_FN_TAIL_BYPASS = "1"
+PAITON_FN_TIER_DYNAMIC = "0"
+PAITON_FN_TRUNK_ACT = "bf16"
+PAITON_FN_W8A8_PROMPT = "1"
+PAITON_MOE_GROUPED_PATH = "/opt/paiton/runtime/moe-grouped-k5/moe_grouped.so"
+PAITON_MOE_PF_W3 = "down162+gu"
+PAITON_PLUGIN_MODE = "flashnext"
+PAITON_RUNTIME_COMPAT_FLOW = "0"
+PAITON_TP_AR_MAX_ROWS = "2048"
+PAITON_TP_COLLECTIVE_PATH = "/opt/paiton/runtime/tp-collective-k5/tp_collective.so"
+PAITON_TP_NATIVE_AR = "1"
+PYTORCH_ALLOC_CONF = "max_split_size_mb:64,per_process_memory_fraction:0.95"
+USER = "paiton"
+VLLM_CACHE_ROOT = "/cache"
+VLLM_DISABLE_PAITON_PLATFORM = "1"
+VLLM_ENABLE_V1_MULTIPROCESSING = "1"
+VLLM_PLUGINS = "register_paiton_models"
+VLLM_ROCM_USE_AITER = "0"
+VLLM_ROCM_USE_AITER_UNIFIED_ATTENTION = "0"
+VLLM_USE_V2_MODEL_RUNNER = "0"
+
+
+[launch.container]
+unconfined_seccomp = true
+shm_size_bytes = 17179869184
+# The compile cache (VLLM_CACHE_ROOT=/cache, modes.json common.mounts.cache) and the native log.
+state_dir = "/cache"
+
+[launch.health]
+path = "/health"
+expect_status = 200
+interval_ms = 5000
+# The first start loads the 3-bit weights and warms the kernels: about five to
+# six minutes on the release's own numbers (spec, Implementation Decisions).
+startup_timeout_s = 1800
+
+[[settings]]
+id = "context_length"
+name = "Context length"
+description = "Longest conversation the Engine keeps. The published 3-bit mode serves 98,304 tokens."
+tier = "basic"
+type = "integer"
+min = 1024
+max = 98304
+step = 1024
+default = 98304
+unit = "tokens"
+role = "context_length"
+args = ["--max-model-len", "{value}"]
+
+[[settings]]
+id = "kv_cache_dtype"
+name = "KV cache type"
+description = "How the context cache stores each element. The published mode keeps the Model's own type."
+tier = "advanced"
+type = "enum"
+default = "auto"
+args = ["--kv-cache-dtype", "{value}"]
+options = [
+  { value = "auto", label = "Model's type (bfloat16)", args = [], bytes_per_element = 2.0 },
+]
+
+# Speculative decoding, on: the MTP drafter the image carries (modes.json
+# `weights_3bit_d3s.baked`: /opt/paiton/drafter/d3s), depth 5 as the mode's
+# `--speculative-config`, and async scheduling, which the native worker with MTP needs
+# (launch-flashnext.py native_async_scheduling). One request drafts 4 tokens, two or
+# more 3 (PAITON_FN_SPEC_K in the env above).
+[[speculative_methods]]
+id = "mtp"
+kind = "mtp"
+name = "MTP (drafter in the image)"
+drafter = "engine"
+needs_drafter = false
+# The editor starts a new Profile on it (on by default, as the published mode runs it).
+recommended = true
+builds = ["rocm"]
+args = ["--speculative-config", "{{\"method\": \"mtp\", \"num_speculative_tokens\": 5}}", "--async-scheduling"]
+
+[multi_device]
+supported = true
+
+[[multi_device.split_modes]]
+id = "tensor"
+name = "Tensor parallel"
+description = "Every layer split across the two R9700 cards; needs two identical Devices."
+args = ["--tensor-parallel-size", "{count}"]
+device_counts = [2]
+identical_devices = true
+# One Device is refused with the reason, not run without a split (ticket 05).
+refuse_on_one_device = true
+builds = ["rocm"]
+support_level = "beta"
+
+[[paired_models]]
+id = "qwen3.8-flash-next-w3a8-paiton"
+name = "Qwen3.8-Flash-Next-W3A8-Paiton-RDNA4"
+# The Flash Next Family (ADR-0013; the same Family as Radiance's Flash Next
+# Models). `architecture` is the id the Paiton weights state (the repo's
+# config names its own class, Qwen4ExpForConditionalGeneration).
+family = "Qwen/Qwen3.8-Flash-Next"
+architecture = "qwen4exp"
+format = "safetensors"
+support_level = "beta"
+builds = ["rocm"]
+# The whole repo at the 3-bit revision the published launch's
+# checkpoint.lock.json names (a100b3ae; not 829b089b or de4b8e4d, see the
+# header). Every file is verified against the repo's SHA256SUMS.
+source = { kind = "huggingface", repo = "EliovpAI/Qwen3.8-Flash-Next-W3A8-Paiton-RDNA4", revision = "a100b3aee53b2cf2c9636650387936aab22dd5d7" }
+
+# Setup Step (ticket 04; the glossary's term): after the download, one run of
+# the installed image builds the weight view `<weights>-view` the runtime
+# reads. It mirrors ensure_view() in the launcher for the native 3-bit decode
+# mode (`--mode decode --fn-worker native`, i.e. modes.json `3bit-mtp-native`
+# with its default drafter `distilled` = `weights_3bit_d3s`), at the release
+# tag qwen38-flashnext-rocm10-vllm029-20261129-k5-v1:
+#   models/Qwen3.8-Flash-Next/launch-flashnext.py
+#     ensure_view()            lines 514-546  (the view: links, config, base files)
+#     ensure_baked()           lines 166-203  (drafter files come from the image)
+#     ensure_base_cfg()        lines 285-290  (base config + tokenizer, fetched below)
+#     main(): ensure_view call line 1341
+#   models/Qwen3.8-Flash-Next/modes.json: common.view_links_optional (requires
+#     mtp/mtp-draft-e4m3.safetensors), common.base_cfg_files, common.mounts,
+#     common.image_3bit_native_k5, common.weights_3bit_d3s.baked (the four
+#     drafter files and their image paths; `manifest.json` -> `w3a8/manifest.json`).
+# Dalinar links straight to the image's drafter files where the launcher goes
+# through its `<weights>-d3s` overlay (same files, one link fewer). The step
+# must exit 0 and leave every link resolvable, or it fails with the reason.
+[paired_models.setup]
+id = "weight-view"
+entrypoint = ["python3", "-c", '''
+import json, os, pathlib, shutil, sys
+
+# argv: checkpoint (/models/ck), view (/models/view), base (/models/base),
+# drafter (the image's d3s folder). Link targets are the container paths.
+ck, view, base, drafter = (pathlib.Path(a) for a in sys.argv[1:5])
+CK, VIEW, DRAFTER = '/models/ck', '/models/view', '/opt/paiton/drafter/d3s'
+
+# ensure_baked(): the files the image's D3s drafter supplies, by weights path
+# (modes.json weights_3bit_d3s.baked.files, with the image path of each).
+BAKED = {
+    'mtp/mtp-draft-e4m3.safetensors': 'mtp/mtp-draft-e4m3.safetensors',
+    'mtp/mtp-experts.safetensors': 'mtp/mtp-experts.safetensors',
+    'common/bf16-mtp-vision.safetensors': 'common/bf16-mtp-vision.safetensors',
+    'manifest.json': 'w3a8/manifest.json',
+}
+
+def src(rel):
+    # (where this process can check the file, the target the view links to)
+    if rel in BAKED:
+        return drafter / BAKED[rel], f'{DRAFTER}/{BAKED[rel]}'
+    return ck / rel, f'{CK}/{rel}'
+
+# ensure_view(): the view's links, as the launcher writes them (lines 519-526,
+# 520-522 and the requires entry of view_links_optional)
+layers = sorted(p.name for p in (ck / 'layers').glob('L[0-9][0-9].safetensors'))
+rels = {n: f'layers/{n}' for n in layers}
+rels.update({
+    'model.safetensors': 'model.safetensors',
+    'manifest.json': 'manifest.json',
+    'ple-e4m3': 'common/ple-e4m3',
+    'mtp-vision.safetensors': 'common/bf16-mtp-vision.safetensors',
+    'mtp-experts.safetensors': 'mtp/mtp-experts.safetensors',
+    'mtp-draft-int2/draft-head-int2.safetensors': 'mtp/draft-head-int2.safetensors',
+    'mtp-draft-int2/draft-head-int2.json': 'mtp/draft-head-int2.json',
+    'mtp-draft-e4m3.safetensors': 'mtp/mtp-draft-e4m3.safetensors',   # requires (native 3-bit)
+})
+if (ck / 'expert-format-map.json').exists():   # view_links_if_present (line 527)
+    rels['expert-format-map.json'] = 'expert-format-map.json'
+
+links, missing = {}, []
+for name, rel in sorted(rels.items()):
+    here, target = src(rel)
+    if here.exists():
+        links[name] = target
+    else:
+        missing.append(rel)
+if missing:   # main(): `weights incomplete, missing` (ensure_view line 533)
+    print(f'weights incomplete, missing: {missing[:4]}')
+    sys.exit(1)
+
+# ensure_view() lines 537-546: the view is rebuilt from scratch on every run
+print(f'view: building {VIEW} ({len(layers)} layers)')
+view.mkdir(parents=True, exist_ok=True)
+for child in view.iterdir():
+    if child.is_dir() and not child.is_symlink():
+        shutil.rmtree(child)
+    else:
+        child.unlink()
+(view / 'mtp-draft-int2').mkdir()
+# line 540-541: the base config with the Paiton quantization block, vision off
+cfg = json.loads((base / 'config.json').read_text())
+cfg['language_model_only'] = True
+cfg['quantization_config'] = {'quant_method': 'paiton_fnq', 'view_dir': VIEW}
+(view / 'config.json').write_text(json.dumps(cfg, indent=2))
+# line 543-544: the base files the launcher copies (common.base_cfg_files)
+for f in ['tokenizer.json', 'tokenizer_config.json', 'vocab.json', 'merges.txt',
+          'chat_template.jinja', 'generation_config.json', 'preprocessor_config.json',
+          'video_preprocessor_config.json']:
+    if (base / f).exists():
+        shutil.copy(base / f, view / f)
+for name, target in links.items():   # line 545
+    (view / name).parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(target, view / name)
+print(f'view: {len(links)} links, config.json written')
+'''
+]
+args = ["/models/ck", "/models/view", "/models/base", "/opt/paiton/drafter/d3s"]
+
+[paired_models.setup.base]
+repo = "Qwen/Qwen3.8-Flash-Next"
+revision = "de4b8e4d43b917e7706784d8bb445c9af86a3540"
+files = ["config.json", "tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt", "chat_template.jinja", "generation_config.json", "preprocessor_config.json", "video_preprocessor_config.json"]
+
+[designed_offload]
+enabled = false
+
+[vision]
+supported = false
+
+# safetensors only: the 3-bit weights are a safetensors repository.
+[models]
+formats = ["safetensors"]
+
+[footprint]
+# Sources (ticket 08; Dalinar never reads these at runtime):
+#  - release `qwen38-flashnext-rocm10-vllm029-20261129-k5-v1`
+#    (github.com/Eliovp-BV/paiton-vllm-plugin/releases/tag/qwen38-flashnext-rocm10-vllm029-20261129-k5-v1):
+#    "128 GB+ of RAM and about 60 GiB of free GTT"; the native worker needs
+#    the GTT (the Host Check's number, ticket 07, not counted here).
+#  - model card (huggingface.co/EliovpAI/Qwen3.8-Flash-Next-W3A8-Paiton-RDNA4,
+#    "Hardware requirements" and "The weights"): 108.5 GiB on disk (the Model's
+#    own size is what the estimate reads); "peak 30.3-31.5 GiB per card" (the
+#    calibration target, below); "the n-gram table (48.9 GiB) and other host
+#    tables (about 55 GiB over both GPUs) are pinned in host memory".
+# Not in those sources, so NOT counted and named in `unsourced`: the
+# per-Device engine overhead (0 until a real run calibrates it), and the
+# compute buffer. The context cache at 98,304 has no sourced per-token cost;
+# the Model's safetensors header isn't read, so the estimate says so too.
+# Predicted weights per card (108.5 GiB − 48.9 GiB, halved) = about 29.8 GiB;
+# the release's peak is 30.3-31.5 GiB per card, the gap being the unsourced parts.
+vram_overhead_bytes = 0
+# About 55 GiB of other host tables over both cards (HF card).
+ram_overhead_bytes = 59055800320
+# The n-gram table: 48.9 GiB pinned host RAM, never on a card (HF card).
+host_model_bytes = 52505975194
+unsourced = [
+  "the Engine's per-Device overhead (not in the release notes or the model card)",
+  "the compute buffer (not in the release notes or the model card)",
+]
+
+[footprint.context_cache]
+# Per-token cost from the Model's own header (Model KV math). The cache type
+# is the one setting that prices it: Paiton's own KV layout is not a vLLM
+# flag, so the only option sends nothing and stores the Model's own type
+# (bfloat16, 2 bytes per element). Ticket 08 wires the header read.
+scaling = "model_kv"
+cache_type_settings = ["kv_cache_dtype"]
+
+[upstream_check]
+kind = "registry_tag"
+reference = "ghcr.io/eliovp/paiton-vllm-plugin"

@@ -1,0 +1,150 @@
+diff --git a/ggml/src/ggml-cuda/mallard-prefill.cu b/ggml/src/ggml-cuda/mallard-prefill.cu
+index 7b0b5d30e..6e793d6b9 100644
+--- a/ggml/src/ggml-cuda/mallard-prefill.cu
++++ b/ggml/src/ggml-cuda/mallard-prefill.cu
+@@ -40,7 +40,13 @@
+ // ------------------------------------------------------------------------------------------------ helpers
+ 
+ static __device__ __forceinline__ unsigned mpf_smem_addr(const void * p) {
++#ifdef MPF_AMPERE_DEVICE
+     return static_cast<unsigned>(__cvta_generic_to_shared(p));
++#else
++    GGML_UNUSED(p);
++    NO_DEVICE_CODE;
++    return 0;
++#endif // MPF_AMPERE_DEVICE
+ }
+ 
+ // 16-byte async copy; src_bytes 0 zero-fills (nothing is read)
+@@ -421,7 +427,7 @@ static __global__ void __launch_bounds__(256, 1) k_mallard_prefill_attn_v16(cons
+             float mx = l;
+ #pragma unroll
+             for (int o = KT / 2; o > 0; o >>= 1) {
+-                mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
++                mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o, 32));
+             }
+             const float m_old = m_run[hp];
+             const float m_new = fmaxf(m_old, mx);
+@@ -429,7 +435,7 @@ static __global__ void __launch_bounds__(256, 1) k_mallard_prefill_attn_v16(cons
+             float ps = p;
+ #pragma unroll
+             for (int o = KT / 2; o > 0; o >>= 1) {
+-                ps = __fadd_rn(ps, __shfl_xor_sync(0xffffffffu, ps, o));
++                ps = __fadd_rn(ps, __shfl_xor_sync(0xffffffffu, ps, o, 32));
+             }
+             const float alpha = m_old == -INFINITY ? 0.0f : expf(__fsub_rn(m_old, m_new));
+             l_run[hp] = __fadd_rn(__fmul_rn(l_run[hp], alpha), ps);
+@@ -861,7 +867,7 @@ static __global__ void __launch_bounds__(MPF9_NW * 32, 1) k_mallard_prefill_attn
+             float mx = l;
+ #pragma unroll
+             for (int o = KT / 2; o > 0; o >>= 1) {
+-                mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
++                mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o, 32));
+             }
+             const float m_old = hv ? ms[h] : -INFINITY;
+             const float m_new = fmaxf(m_old, mx);
+@@ -869,7 +875,7 @@ static __global__ void __launch_bounds__(MPF9_NW * 32, 1) k_mallard_prefill_attn
+             float ps = p;
+ #pragma unroll
+             for (int o = KT / 2; o > 0; o >>= 1) {
+-                ps = __fadd_rn(ps, __shfl_xor_sync(0xffffffffu, ps, o));
++                ps = __fadd_rn(ps, __shfl_xor_sync(0xffffffffu, ps, o, 32));
+             }
+             __syncwarp();
+             if (hv) {
+@@ -990,7 +996,7 @@ static __global__ void __launch_bounds__(MPF_COMPACT_THREADS) k_mallard_prefill_
+             mv = mask_f16 ? __half2float(reinterpret_cast<const half *>(mr)[cell]) : reinterpret_cast<const float *>(mr)[cell];
+         }
+         const bool keep = mv != -INFINITY && !(mv != mv);
+-        const unsigned bal = __ballot_sync(0xffffffffu, keep);
++        const unsigned bal = __ballot_sync(0xffffffffffffffffULL, keep);
+         __syncthreads();  // s_base of the previous chunk is final; s_warp is free
+         if (lane == 0) {
+             s_warp[warp] = __popc(bal);
+@@ -1001,7 +1007,7 @@ static __global__ void __launch_bounds__(MPF_COMPACT_THREADS) k_mallard_prefill_
+             int x = v;
+ #pragma unroll
+             for (int o = 1; o < 32; o <<= 1) {
+-                const int y = __shfl_up_sync(0xffffffffu, x, o);
++                const int y = __shfl_up_sync(0xffffffffu, x, o, 32);
+                 if (lane >= o) {
+                     x += y;
+                 }
+@@ -1065,7 +1071,7 @@ static __global__ void __launch_bounds__(128) k_mallard_ix_q_prep(
+     }
+ #pragma unroll
+     for (int o = 16; o > 0; o >>= 1) {
+-        mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
++        mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o, 32));
+     }
+     if ((tid & 31) == 0) {
+         red[tid >> 5] = mx;
+@@ -1232,7 +1238,7 @@ static __global__ void __launch_bounds__(MIX_TC_NW*32) k_mallard_ix_score_tc(
+ #pragma unroll
+                     for (int jj = 0; jj < HI; ++jj) {
+                         const int src = ((lr*HI + jj - hh*8) << 2) | tq;
+-                        I = __fadd_rn(I, HI == 1 ? term : __shfl_sync(0xffffffffu, term, src));
++                        I = __fadd_rn(I, HI == 1 ? term : __shfl_sync(0xffffffffu, term, src, 32));
+                     }
+                     if (j == 0) {
+                         sout[(warp*RW + lr)*MIX_TC_OUT + col] = I;
+diff --git a/ggml/src/ggml-cuda/mallard.cu b/ggml/src/ggml-cuda/mallard.cu
+index f48f22e1e..0cd8b9bb9 100644
+--- a/ggml/src/ggml-cuda/mallard.cu
++++ b/ggml/src/ggml-cuda/mallard.cu
+@@ -126,7 +126,7 @@ static __device__ __forceinline__ void mix_store1(const float (&acc)[NR], const
+             float I = 0.0f;
+ #pragma unroll
+             for (int h = 0; h < H; ++h) {
+-                I = __fadd_rn(I, __shfl_sync(0xffffffffu, v, lane0 + h));
++                I = __fadd_rn(I, __shfl_sync(0xffffffffu, v, lane0 + h, 32));
+             }
+             if (hk == 0 && valid) {
+                 I = __fadd_rn(I, mix_mask(mask, m_nb1, mask_f16, rp + rr, key));
+@@ -347,7 +347,7 @@ static __device__ __forceinline__ unsigned mtk_block_excl_scan(const unsigned v,
+     unsigned x = v;
+ #pragma unroll
+     for (int off = 1; off < 32; off <<= 1) {
+-        const unsigned y = __shfl_up_sync(MTK_FULL, x, off);
++        const unsigned y = __shfl_up_sync(MTK_FULL, x, off, 32);
+         if (lane >= off) {
+             x += y;
+         }
+@@ -360,7 +360,7 @@ static __device__ __forceinline__ unsigned mtk_block_excl_scan(const unsigned v,
+         unsigned w = lane < MTK_WARPS ? s_warp[lane] : 0u;
+ #pragma unroll
+         for (int off = 1; off < 32; off <<= 1) {
+-            const unsigned y = __shfl_up_sync(MTK_FULL, w, off);
++            const unsigned y = __shfl_up_sync(MTK_FULL, w, off, 32);
+             if (lane >= off) {
+                 w += y;
+             }
+@@ -732,6 +732,10 @@ struct mallard_topk_dev_info {
+ };
+ static mallard_topk_dev_info g_mtk_info[GGML_CUDA_MAX_DEVICES];
+ 
++#if defined(GGML_USE_HIP) && !defined(cudaDevAttrMultiProcessorCount)
++#define cudaDevAttrMultiProcessorCount hipDeviceAttributeMultiprocessorCount
++#endif
++
+ static int mallard_topk_capacity(const int device) {
+     mallard_topk_dev_info & di = g_mtk_info[device];
+     if (di.cap < 0) {
+@@ -1047,7 +1051,7 @@ static __device__ __forceinline__ void msa_pv_vals(const uint8_t * rec, const int
+ static __device__ __forceinline__ float msa_warp_max(float v) {
+ #pragma unroll
+     for (int o = 16; o > 0; o >>= 1) {
+-        v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
++        v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o, 32));
+     }
+     return v;
+ }
+@@ -1055,7 +1059,7 @@ static __device__ __forceinline__ float msa_warp_max(float v) {
+ static __device__ __forceinline__ float msa_warp_sum(float v) {
+ #pragma unroll
+     for (int o = 16; o > 0; o >>= 1) {
+-        v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, o));
++        v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, o, 32));
+     }
+     return v;
+ }

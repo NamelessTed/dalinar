@@ -1,0 +1,24 @@
+[package]
+name = "dalinar-release"
+description = "Dalinar self-update (23): release signatures, package names, pacman versions, and the privileged install helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The helper runs as root (through pkexec). It is deliberately small: no
+# async runtime, no network, no shell. See docs/adr/0010-self-update-signed-packages-root-helper.md.
+[[bin]]
+name = "dalinar-update-helper"
+path = "src/bin/dalinar-update-helper.rs"
+
+[dependencies]
+base64 = { workspace = true }
+blake2 = { workspace = true }
+ed25519-dalek = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

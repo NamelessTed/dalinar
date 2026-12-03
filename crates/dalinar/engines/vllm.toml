@@ -1,0 +1,555 @@
+# Engine Manifest: vLLM, on AMD's official ROCm images.
+#
+# Researched 2026-11-24 (dalinar-agent-notes/research/vllm-rocm.md). The
+# image is upstream's own published container (ADR-0004): AMD's `rocm/vllm`
+# images are deprecated in favour of `vllm/vllm-openai-rocm` (vLLM's ROCm
+# install docs), so "AMD's official ROCm image" is this one. v0.34.0
+# (2026-11-16) ships ROCm 10.0; its `PYTORCH_ROCM_ARCH` carries kernels for
+# gfx1200 (RX 9060 XT) and gfx1201 (Ryzen AI 9 300 / R9700) and NOT for
+# gfx1036, so the integrated GPU can't run it. The digest is the Docker Hub
+# multi-arch index digest of the v0.34.0 tag (read from the registry API on
+# 2026-11-25); download_bytes is the compressed size of the linux/amd64
+# platform image. Re-probed read-only on 2026-11-27 (registry + token API,
+# no pull): v0.34.0 is still the newest version tag, the index digest and
+# the amd64 layer sum (8984147291) are unchanged, so the pin stands.
+#
+# The image's entrypoint is `vllm serve`, so `[launch] args` are `vllm
+# serve` arguments. vLLM reads safetensors Models only: GGUF needs an
+# out-of-tree plugin, so GGUF Models are not offered for this Engine.
+# `--tensor-parallel-size` must divide the Model's attention heads; the
+# manifest can say which Device counts are allowed, not check the Model's
+# head count (a Model-dependent constraint the schema can't express yet).
+
+schema_version = 1
+
+[engine]
+id = "vllm"
+name = "vLLM"
+description = "High-throughput OpenAI-compatible engine (PagedAttention). Reads safetensors Models; tensor parallel across identical ROCm GPUs."
+homepage = "https://github.com/vllm-project/vllm"
+support_level = "beta"
+
+[[builds]]
+id = "rocm"
+name = "ROCm (gfx1200 / gfx1201)"
+version = "0.34.0"
+gpu_stack = "rocm"
+gpu_architectures = ["gfx1200", "gfx1201"]
+support_level = "beta"
+# HIP numbers the GPUs the container is given as ROCm0, ROCm1, … in KFD
+# (PCI) order, so the visible-devices list is the Profile's Device order.
+device_name = "ROCm{index}"
+env = { HIP_VISIBLE_DEVICES = "{device_indices}" }
+image = { reference = "docker.io/vllm/vllm-openai-rocm:v0.34.0", digest = "sha256:3cb773d23f063afa86291ef75773cdd486154ddea94c213300f4ed7cc42b7af1", download_bytes = 8984147291 }
+
+[launch]
+api = "openai"
+port = 8000
+# vLLM serves a Model by its folder (a safetensors repo), not a file.
+args = ["{model_dir}", "--served-model-name", "{name}", "--host", "0.0.0.0", "--port", "{port}"]
+# Models come only from the Model Library; no telemetry, no hub lookups.
+env = { HF_HUB_OFFLINE = "1", VLLM_NO_USAGE_STATS = "1" }
+
+# Log wording that means vLLM ran out of VRAM (research/podman.md, vllm-rocm.md):
+# PyTorch's allocator error, and the startup check that refuses to start
+# when the Device has less free memory than --gpu-memory-utilization asks.
+vram_oom_markers = [
+  "HIP out of memory",
+  "CUDA out of memory",
+  "is less than desired GPU memory utilization",
+]
+
+# AMD's own `docker run` line for vLLM on ROCm (research/vllm-rocm.md §2)
+# adds `--ipc=host` (or a large `--shm-size`: PyTorch's tensor/pipeline
+# parallel workers share tensors through /dev/shm; Podman's 64 MB default
+# breaks RCCL) and `--security-opt seccomp=unconfined`. A private 8 GiB
+# /dev/shm instead of the Host's IPC namespace.
+[launch.container]
+unconfined_seccomp = true
+shm_size_bytes = 8589934592
+
+# /health answers 200 once the server is up; loading a large Model takes
+# minutes, so the timeout is sized for the biggest Model the Engine loads.
+[launch.health]
+path = "/health"
+expect_status = 200
+interval_ms = 5000
+startup_timeout_s = 1800
+
+[[settings]]
+id = "context_length"
+name = "Context length"
+description = "Longest conversation the Engine keeps (vLLM reserves its context cache for it)."
+tier = "basic"
+type = "integer"
+min = 1024
+max = 262144
+step = 1024
+default = 32768
+unit = "tokens"
+role = "context_length"
+args = ["--max-model-len", "{value}"]
+
+[[settings]]
+id = "parallel"
+name = "Max concurrent requests"
+description = "Requests the Engine runs at once; each keeps its own context cache."
+tier = "basic"
+type = "integer"
+min = 1
+max = 256
+step = 1
+default = 8
+unit = "requests"
+args = ["--max-num-seqs", "{value}"]
+
+# v0.34.0 ships the extensible KV cache on by default on CUDA and ROCm,
+# `gpu_memory_utilization` defaults to 1.0, and upstream's own guidance is
+# "In most cases it's now best to not set gpu_memory_utilization" (values
+# above 0.7 only trigger a startup warning; lower values "take memory away
+# from the KV cache") — vLLM docs `configuration/optimization.md`, release
+# v0.34.0 (#56492). The Engine decides, so a default launch sends no flag;
+# the Footprint Estimate still assumes the Engine's own 1.0
+# (`footprint.vram_fraction_setting`). Set below 1.0 only to leave
+# headroom for other processes sharing the GPU.
+[[settings]]
+id = "gpu_memory_utilization"
+name = "GPU memory fraction"
+description = "Fraction of each Device's VRAM vLLM may use (weights, cache, activations). vLLM now sizes its KV cache itself, so leave this to vLLM unless another program shares the GPU."
+tier = "advanced"
+type = "float"
+min = 0.05
+max = 1.0
+step = 0.05
+default = 1.0
+engine_decides = true
+args = ["--gpu-memory-utilization", "{value}"]
+
+[[settings]]
+id = "kv_cache_dtype"
+name = "KV cache type"
+description = "How the context cache stores each element."
+tier = "advanced"
+type = "enum"
+default = "auto"
+args = ["--kv-cache-dtype", "{value}"]
+options = [
+  { value = "auto", label = "Model's type", bytes_per_element = 2.0 },
+  { value = "fp8", label = "FP8", bytes_per_element = 1.0 },
+  # The ROCm spelling of FP8: on AMD only fp8_e4m3 works, fp8_e5m2 is
+  # CUDA-only (vLLM docs, features/quantization/quantized_kvcache.md).
+  { value = "fp8_e4m3", label = "FP8 (ROCm)", bytes_per_element = 1.0 },
+]
+
+# The Model's own dtype unless the user picks (vLLM docs, `cli/serve`
+# v0.34.0: `--dtype auto` resolves the model's config, usually bfloat16).
+[[settings]]
+id = "dtype"
+name = "Data type"
+description = "Data type for the Model weights and activations."
+tier = "advanced"
+type = "enum"
+default = "auto"
+args = ["--dtype", "{value}"]
+options = [
+  { value = "auto", label = "Model's own (usually bfloat16)" },
+  { value = "bfloat16", label = "bfloat16" },
+  { value = "float16", label = "float16" },
+  { value = "float32", label = "float32" },
+]
+
+# The Engine decides: unless the user picks a method, no flag is sent and
+# vLLM reads the checkpoint's own `quantization_config`. On AMD the only
+# in-tree quantizations that work are llm-compressor FP8 (W8A8) and Quark —
+# AWQ, GPTQ, Marlin, bitsandbytes and DeepSpeedFP are ❌ in vLLM's own
+# hardware matrix (vLLM docs, features/quantization/README.md; GGUF is an
+# out-of-tree plugin and stays excluded). The methods vLLM accepts are
+# `fp8` (llm-compressor FP8, `docs/features/quantization/llm_compressor/
+# fp8.md`) and `quark` (AMD Quark, `docs/features/quantization/quark.md`).
+# The `auto` option must stay a no-flag sentinel: vLLM's `--quantization`
+# rejects the literal `auto` ("Unknown quantization method: auto",
+# vllm/config/model.py `_verify_quantization`).
+[[settings]]
+id = "quantization"
+name = "Weight quantization"
+description = "How the Model weights are quantized. vLLM reads the checkpoint's own quantization unless you pick a method."
+tier = "advanced"
+type = "enum"
+default = "auto"
+engine_decides = true
+args = ["--quantization", "{value}"]
+options = [
+  { value = "auto", label = "Checkpoint's own", args = [] },
+  { value = "fp8", label = "llm-compressor FP8 (W8A8)" },
+  { value = "quark", label = "Quark" },
+]
+
+# The v1 scheduler's batch budget in tokens per step (vllm/config/
+# scheduler.py, v0.34.0): upstream's own default is 2048 for
+# pre-Hopper/MI300-class GPUs (8192 on Hopper, 16384 on MI300X), so the
+# Dalinar default is 2048 and the user may raise it.
+[[settings]]
+id = "max_num_batched_tokens"
+name = "Max batched tokens"
+description = "Maximum number of tokens the scheduler may batch in one step."
+tier = "advanced"
+type = "integer"
+default = 2048
+min = 1
+max = 32768
+args = ["--max-num-batched-tokens", "{value}"]
+
+# Paged-attention block size in tokens. The Engine decides: v0.34.0's
+# default is 64 (vllm/config/scheduler.py) but ROCm paged attention still
+# runs at 16 (#63231), which is what this ROCm build does when no flag is
+# sent; the 16 here is the Auto sentinel, not a forced value.
+[[settings]]
+id = "block_size"
+name = "Block size"
+description = "Paged-attention block size, in tokens. The Engine decides (16 under ROCm paged attention, #63231)."
+tier = "advanced"
+type = "integer"
+default = 16
+min = 1
+max = 1024
+engine_decides = true
+args = ["--block-size", "{value}"]
+
+# Reproducibility. The Engine decides: with no --seed vLLM draws a random
+# one at start. −1 is the Auto sentinel and is never sent.
+[[settings]]
+id = "seed"
+name = "Random seed"
+description = "Fixed seed for reproducible decoding. The Engine draws a random one unless you pin one."
+tier = "advanced"
+type = "integer"
+default = -1
+min = -1
+max = 2147483647
+engine_decides = true
+args = ["--seed", "{value}"]
+
+# Prefix caching and chunked prefill are on by default in the v1 scheduler
+# (vLLM docs, configuration/optimization.md, v0.34.0), so the manifest
+# declares them and lets a user switch them off; on is the default.
+[[settings]]
+id = "enable_prefix_caching"
+name = "Prefix caching"
+description = "Cache decoded prefixes so repeated context is not recomputed. On by default in vLLM v1."
+tier = "advanced"
+type = "toggle"
+default = true
+args = ["--enable-prefix-caching"]
+args_off = ["--no-enable-prefix-caching"]
+
+[[settings]]
+id = "enable_chunked_prefill"
+name = "Chunked prefill"
+description = "Split long prompts into chunks batched with decoding. On by default in vLLM v1."
+tier = "advanced"
+type = "toggle"
+default = true
+args = ["--enable-chunked-prefill"]
+args_off = ["--no-enable-chunked-prefill"]
+
+# Tool calling: vLLM's README headlines "tool calling and reasoning
+# parsers". `--enable-auto-tool-choice`/`--disable-auto-tool-choice` are
+# a BooleanOptionalAction, default off (vllm/entrypoints/common/cli_args.py
+# BaseFrontendArgs, v0.34.0). `--tool-call-parser` takes one of the
+# parsers the pinned v0.34.0 registers (vllm/tool_parsers/__init__.py);
+# no parser = no flag. vLLM refuses to start with auto tool choice on
+# but no parser ("Error: --enable-auto-tool-choice requires
+# --tool-call-parser", validate_parsed_serve_args), encoded below as a
+# setting conflict.
+[[settings]]
+id = "enable_auto_tool_choice"
+name = "Auto tool choice"
+description = "Let the Model decide when to call the tools you give it. Requires a tool-call parser."
+tier = "advanced"
+type = "toggle"
+default = false
+args = ["--enable-auto-tool-choice"]
+args_off = ["--disable-auto-tool-choice"]
+
+[[settings]]
+id = "tool_call_parser"
+name = "Tool-call parser"
+description = "How vLLM parses the Model's tool calls into the OpenAI API. The Engine decides: without a parser, tool calling stays off."
+tier = "advanced"
+type = "enum"
+default = "off"
+engine_decides = true
+args = ["--tool-call-parser", "{value}"]
+options = [
+  { value = "off", label = "Off (no tool calling)", args = [] },
+  { value = "dots", label = "dots" },
+  { value = "deepseek_v3", label = "deepseek_v3" },
+  { value = "deepseek_v31", label = "deepseek_v31" },
+  { value = "deepseek_v32", label = "deepseek_v32" },
+  { value = "deepseek_v4", label = "deepseek_v4" },
+  { value = "deepseek_v41", label = "deepseek_v41" },
+  { value = "cohere_command3", label = "cohere_command3" },
+  { value = "cohere_command4", label = "cohere_command4" },
+  { value = "ernie45", label = "ernie45" },
+  { value = "glm45", label = "glm45" },
+  { value = "glm47", label = "glm47" },
+  { value = "ling3", label = "ling3" },
+  { value = "granite", label = "granite" },
+  { value = "granite4", label = "granite4" },
+  { value = "granite_toolcall_parser", label = "granite_toolcall_parser" },
+  { value = "hermes", label = "Hermes (Qwen3-Coder style)" },
+  { value = "hf", label = "hf (checkpoint's format)" },
+  { value = "beam", label = "beam" },
+  { value = "poolside_v1", label = "poolside_v1" },
+  { value = "hunyuan_a13b", label = "hunyuan_a13b" },
+  { value = "hy_v3", label = "hy_v3" },
+  { value = "hy_v4", label = "hy_v4" },
+  { value = "internlm", label = "internlm" },
+  { value = "jamba", label = "jamba" },
+  { value = "lfm2", label = "lfm2" },
+  { value = "kimi_k2", label = "kimi_k2" },
+  { value = "kimi_k3", label = "kimi_k3" },
+  { value = "k2_horizon", label = "k2_horizon" },
+  { value = "llama3_json", label = "llama3_json" },
+  { value = "llama4_json", label = "llama4_json" },
+  { value = "llama4_pythonic", label = "llama4_pythonic" },
+  { value = "longcat", label = "longcat" },
+  { value = "mimo", label = "mimo" },
+  { value = "minimax_m2", label = "minimax_m2" },
+  { value = "minimax_m3", label = "minimax_m3" },
+  { value = "minicpm5", label = "minicpm5" },
+  { value = "mistral", label = "mistral" },
+  { value = "olmo3", label = "olmo3" },
+  { value = "plamo3", label = "plamo3" },
+  { value = "muse", label = "muse" },
+  { value = "muse_glimmer", label = "muse_glimmer" },
+  { value = "musespark", label = "musespark" },
+  { value = "openai", label = "openai" },
+  { value = "phi4_mini_json", label = "phi4_mini_json" },
+  { value = "pythonic", label = "pythonic" },
+  { value = "qwen3_coder", label = "qwen3_coder" },
+  { value = "qwen3_json", label = "qwen3_json" },
+  { value = "qwen3_xml", label = "qwen3_xml" },
+  { value = "ripple", label = "ripple" },
+  { value = "seed_oss", label = "seed_oss" },
+  { value = "step3", label = "step3" },
+  { value = "step3p5", label = "step3p5" },
+  { value = "step5", label = "step5" },
+  { value = "inkling", label = "inkling" },
+  { value = "xlam", label = "xlam" },
+  { value = "gigachat3", label = "gigachat3" },
+  { value = "functiongemma", label = "functiongemma" },
+  { value = "gemma4", label = "gemma4" },
+  { value = "apertus", label = "apertus" },
+  { value = "zaya", label = "zaya" },
+  { value = "zaya_xml", label = "zaya_xml (alias)" },
+]
+
+# The unified structured-outputs config (JSON keys: backend=…,
+# disable_any_whitespace=…, …; vllm/config/structured_outputs.py,
+# v0.34.0). The Engine decides: its default backend is `auto` (opinionated
+# per request), so picking it sends no flag. xgrammar and guidance are the
+# maintained backends; lm-format-enforcer is deprecated, removed in v0.35,
+# so it is not offered.
+[[settings]]
+id = "structured_outputs_backend"
+name = "Structured outputs backend"
+description = "Constraint engine for JSON-schema and regex outputs. vLLM picks per request by default."
+tier = "advanced"
+type = "enum"
+default = "auto"
+engine_decides = true
+args = ["--structured-outputs-config", "backend={value}"]
+options = [
+  { value = "auto", label = "vLLM decides (per request)", args = [] },
+  { value = "xgrammar", label = "xgrammar" },
+  { value = "guidance", label = "guidance" },
+]
+
+[[settings]]
+id = "cpu_offload_gb"
+name = "CPU offload"
+description = "System RAM vLLM keeps Model weights in (frees GPU VRAM)."
+tier = "advanced"
+type = "integer"
+min = 0
+max = 64
+step = 1
+default = 0
+unit = "GiB"
+args = ["--cpu-offload-gb", "{value}"]
+
+# Combinations vLLM refuses to start with, in its own words (v0.34.0).
+#
+# Auto tool choice without a parser (vllm/entrypoints/common/cli_args.py,
+# validate_parsed_serve_args): "Error: --enable-auto-tool-choice requires
+# --tool-call-parser".
+[[conflicts]]
+a = { id = "enable_auto_tool_choice", values = ["true"] }
+b = { id = "tool_call_parser", values = ["off"] }
+reason = "vLLM refuses to start: \"Error: --enable-auto-tool-choice requires --tool-call-parser\" — pick a tool-call parser, or turn auto tool choice off."
+
+# A quantized checkpoint's activations run in bfloat16 or float16:
+# Fp8Config and QuarkConfig both accept only those dtypes, and vLLM
+# raises otherwise (vllm/config/vllm.py, _get_quantization_config:
+# "<dtype> is not supported for quantization method <method>. Supported
+# dtypes: …"). float32 is the only offered dtype vLLM rejects.
+[[conflicts]]
+a = { id = "quantization", values = ["fp8"] }
+b = { id = "dtype", values = ["float32"] }
+reason = "vLLM rejects this at startup: \"torch.float32 is not supported for quantization method fp8. Supported dtypes: [torch.bfloat16, torch.float16]\" — use bfloat16 or float16, or drop the quantization."
+
+[[conflicts]]
+a = { id = "quantization", values = ["quark"] }
+b = { id = "dtype", values = ["float32"] }
+reason = "vLLM rejects this at startup: \"torch.float32 is not supported for quantization method quark. Supported dtypes: [torch.float16, torch.bfloat16]\" — use bfloat16 or float16, or drop the quantization."
+
+# The Speculative Methods v0.34.0 ships (vllm/config/speculative.py:
+# `ngram`, `draft_model`, `suffix`, `eagle`, `eagle3`,
+# `extract_hidden_states`, the MTP types, `dflash`, `ngram_gpu`, `dspark`);
+# `suffix` and `extract_hidden_states` have no manifest kind, and
+# `ngram_gpu` is a CUDA-only n-gram variant. `--speculative-config` takes
+# `--speculative-config` takes one JSON argument, so its braces are escaped
+# as `{{` and `}}`. A Drafter method renders the config twice: `args` turns
+# the method on, `drafter_args` repeats it with the Drafter, and argparse
+# keeps the last one. vLLM drafts only when configured, so
+# `[speculative_off]` renders nothing.
+[[speculative_methods]]
+id = "ngram"
+kind = "ngram"
+name = "n-gram prompt lookup"
+description = "Drafts tokens repeated in the prompt; no drafter Model."
+needs_drafter = false
+support_level = "beta"
+args = ["--speculative-config", "{{\"method\":\"ngram\",\"prompt_lookup_max\":4}}"]
+
+[[speculative_methods]]
+id = "draft_model"
+kind = "draft_model"
+name = "Draft Model"
+description = "A smaller Model drafts, the main Model verifies."
+needs_drafter = true
+support_level = "beta"
+args = ["--speculative-config", "{{\"method\":\"draft_model\",\"num_speculative_tokens\":5}}"]
+drafter_args = ["--speculative-config", "{{\"method\":\"draft_model\",\"model\":\"{drafter_dir}\",\"num_speculative_tokens\":5}}"]
+
+[[speculative_methods]]
+id = "eagle3"
+kind = "eagle3"
+name = "EAGLE-3"
+description = "A small EAGLE-3 head drafts from the Model's hidden states."
+needs_drafter = true
+support_level = "beta"
+args = ["--speculative-config", "{{\"method\":\"eagle3\",\"num_speculative_tokens\":5}}"]
+drafter_args = ["--speculative-config", "{{\"method\":\"eagle3\",\"model\":\"{drafter_dir}\",\"num_speculative_tokens\":5}}"]
+
+[[speculative_methods]]
+id = "mtp"
+kind = "mtp"
+name = "Multi-Token Prediction"
+description = "The Model's own MTP heads draft."
+needs_drafter = false
+support_level = "beta"
+args = ["--speculative-config", "{{\"method\":\"mtp\",\"num_speculative_tokens\":2}}"]
+
+[[speculative_methods]]
+id = "dflash"
+kind = "dflash"
+name = "DFlash"
+description = "A DFlash draft model."
+needs_drafter = true
+support_level = "beta"
+args = ["--speculative-config", "{{\"method\":\"dflash\",\"num_speculative_tokens\":8}}"]
+drafter_args = ["--speculative-config", "{{\"method\":\"dflash\",\"model\":\"{drafter_dir}\",\"num_speculative_tokens\":8}}"]
+
+[[speculative_methods]]
+id = "dspark"
+kind = "dspark"
+name = "DSpark"
+description = "A DSpark draft model."
+needs_drafter = true
+support_level = "beta"
+args = ["--speculative-config", "{{\"method\":\"dspark\",\"num_speculative_tokens\":4}}"]
+drafter_args = ["--speculative-config", "{{\"method\":\"dspark\",\"model\":\"{drafter_dir}\",\"num_speculative_tokens\":4}}"]
+
+[multi_device]
+supported = true
+
+# Tensor parallel splits every layer across the Devices; it needs identical
+# GPUs (same model, same VRAM) and the split must divide the Model's
+# attention heads — the head count is a Model fact the schema can't check
+# yet, so the manifest states the Device counts only.
+[[multi_device.split_modes]]
+id = "tensor"
+name = "Tensor parallel"
+description = "Every layer split across the Devices; needs identical Devices and a split that divides the Model's attention heads."
+args = ["--tensor-parallel-size", "{count}"]
+device_counts = [2, 4, 8]
+identical_devices = true
+builds = ["rocm"]
+support_level = "beta"
+
+# Pipeline parallel splits whole layers between Devices; uneven splits are
+# valid and it works without a fast interconnect.
+[[multi_device.split_modes]]
+id = "pipeline"
+name = "Pipeline parallel"
+description = "Whole layers on each Device; uneven splits allowed."
+args = ["--pipeline-parallel-size", "{count}"]
+min_devices = 2
+builds = ["rocm"]
+support_level = "beta"
+
+[designed_offload]
+enabled = false
+
+[vision]
+supported = false
+
+# safetensors only: GGUF needs an out-of-tree plugin, and AWQ has no AMD
+# kernels (vLLM's quantization docs mark it ❌ on AMD).
+[models]
+formats = ["safetensors"]
+
+# Footprint numbers researched from the vLLM docs on 2026-11-25
+# (vllm/config/cache.py, vllm/v1/worker/gpu_worker.py): the context cache
+# is the GQA math (2 × layers × KV heads × head width × bytes per element
+# per token), `--max-num-seqs` multiplies it, `--cpu-offload-gb` reserves
+# system RAM. Per Device: ~1 GiB of engine + CUDA-graph overhead (RDNA4
+# activation/graph overhead is 1–3 GiB; the low end is the base, calibrate
+# against a real run) and ~1 GiB of compute buffer. ~2 GiB of system RAM
+# for the Python/torch process.
+#
+# vLLM takes --gpu-memory-utilization × each Device's *total* VRAM up front
+# (research/vllm-rocm.md §5: "VRAM per rank ≈ util × total"): the weights,
+# then the context cache fills the rest. It refuses to start when less
+# than that is free. So that fraction is what it holds per Device; the
+# itemized demand below only shows when it would need more.
+[footprint]
+vram_fraction_setting = "gpu_memory_utilization"
+vram_overhead_bytes = 1073741824
+ram_overhead_bytes = 2147483648
+ram_settings = [{ setting = "cpu_offload_gb", bytes_per_unit = 1073741824 }]
+
+[footprint.context_cache]
+scaling = "model_kv"
+cache_type_settings = ["kv_cache_dtype"]
+parallel_setting = "parallel"
+
+[footprint.compute_buffer]
+base_bytes = 1073741824
+
+# vLLM serves Prometheus metrics at /metrics on its API port, on by default
+# (research/vllm-rocm.md §4). It counts generated tokens rather than
+# reporting a rate, so the dashboard turns the counter into tokens/sec;
+# the running-requests gauge is the active request count. Names are vLLM
+# v1's own (vllm/v1/metrics/loggers.py); the Rust code never mentions vLLM.
+[launch.metrics]
+path = "/metrics"
+format = "prometheus"
+generated_tokens_counter = "vllm:generation_tokens_total"
+active_requests = "vllm:num_requests_running"
+
+[upstream_check]
+kind = "github_tag"
+reference = "vllm-project/vllm"

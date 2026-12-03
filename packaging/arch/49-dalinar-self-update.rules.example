@@ -1,0 +1,13 @@
+// Optional: let one user install Dalinar updates without typing the
+// administrator password (e.g. when approving from another machine, where no
+// polkit agent can ask). The helper still installs only newer `dalinar`
+// packages signed with the key in /etc/dalinar/self-update.toml.
+//
+//   sudo install -m644 49-dalinar-self-update.rules.example \
+//       /etc/polkit-1/rules.d/49-dalinar-self-update.rules
+//   (then replace YOUR_USER below)
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.dalinar.self-update" && subject.user == "YOUR_USER") {
+        return polkit.Result.YES;
+    }
+});

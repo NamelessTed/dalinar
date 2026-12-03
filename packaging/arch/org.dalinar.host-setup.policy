@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- The one privileged step of Dalinar's first-run wizard (ADR-0009):
+     pkexec shows this message instead of a bare command line. Always asks
+     for an administrator's password (polkit's prompt, never Dalinar's). -->
+<policyconfig>
+  <vendor>Dalinar</vendor>
+  <action id="org.dalinar.host-setup">
+    <description>Prepare this computer for Dalinar</description>
+    <message>Dalinar needs to change system settings: let its containers use the GPUs (add your account to the video/render groups, start your services at boot, or install Podman), or let other devices on your local network reach it through the firewall.</message>
+    <icon_name>preferences-system</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/dalinar/dalinar-host-setup</annotate>
+  </action>
+</policyconfig>
