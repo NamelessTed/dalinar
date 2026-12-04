@@ -1,6 +1,6 @@
 # Dalinar 🐴
 
-A unified GUI for downloading AI models and installing inference engines (llama.cpp, vLLM, and more specialized projects), configuring how they run (context window, GPU placement, split across GPUs or pinned to one), and starting/stopping them as running Instances — all from one local web UI.
+A unified GUI for downloading AI models and installing inference engines (llama.cpp, vLLM, Strata, Radiance, etc., configuring how they run (context window, GPU placement, split across GPUs or pinned to one), and starting/stopping them as running Instances — all from one local web UI.
 
 > **⚠️ Very early alpha.** This is a first-time, fully vibe-coded personal project. Core flows work, but plenty is still broken, half-finished, or AMD/Linux-specific because that's the hardware it was built against. Expect sharp edges. No support, no guarantees, no roadmap promises — use entirely at your own risk.
 
